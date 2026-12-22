@@ -28,10 +28,12 @@ button.line{background:none;color:var(--w);box-shadow:inset 0 0 0 2px #ffffff80}
 #board div{font-size:14px;line-height:1.2}#board b.n{display:block;font-size:32px}
 #board div+div{text-align:center}#board div:last-child{text-align:right}
 #call{position:absolute;left:0;right:0;bottom:12px;text-align:center;font:800 30px/1.05 "Barlow Condensed",sans-serif;padding:0 16px;text-shadow:0 2px 8px #000c}
+#meter{position:absolute;left:16px;right:16px;top:66px;display:flex;align-items:center;gap:8px;font-size:14px;text-shadow:0 1px 4px #000a}#meter i{flex:1;height:8px;border-radius:4px;background:#0008;overflow:hidden}#mfill{display:block;height:100%;width:0;background:#ff5a6e}#mnum{width:4em;text-align:right}
 </style>
 <main id="stage">
   <canvas id="cv" role="img" aria-label="Kosz z tablicą w hali"></canvas>
   <div id="board"><div>Trafione<b class="n" id="made">0/0</b></div><div>Seria<b class="n" id="streak">0</b></div><div>Rekord serii<b class="n" id="best">0</b></div></div>
+  <div id="meter" hidden><span>Ruch</span><i><u id="mfill"></u></i><span id="mnum">0°/s</span></div>
   <div id="call" aria-live="polite"></div>
 </main>
 <style>
@@ -95,7 +97,7 @@ function resample(a,n){return Array.from({length:n},(_,i)=>{const p=i*(a.length-
 
 // s: [{t(ms), ax,ay,az (z grawitacją), gx,gy,gz (stopnie/s)}]
 function measure(s){
-  const w=s.map(p=>mag(p.gx,p.gy,p.gz)),top=Math.max(...w),thr=Math.min(300,top*.8);
+  const w=s.map(p=>mag(p.gx,p.gy,p.gz)),top=Math.max(...w),thr=top*.6;
   let i=w.findIndex(v=>v>thr);if(i<0||s.length<20)return null;
   let pk=i,e=i;for(;e<s.length-1;e++){if(w[e]>w[pk])pk=e;if(e>pk&&w[e]<w[pk]*.3)break}
   let b=pk;while(b>0&&w[b]>w[pk]*.25)b--;
@@ -138,7 +140,7 @@ function judge(m,ref,k=1){
     load:100-ramp(m.load,38*k,75*k),
     lift:Math.min(ramp(m.vmax,.3,1.2/k),100-.7*ramp(m.vmax,4*k,6*k)),
     smooth:Math.min(100-ramp(m.jv,1.4*k,2.9*k),100-ramp(m.jr,1.5*k,3.2*k)),
-    snap:Math.min(ramp(m.peak,220,560/k),ramp(m.angle,35,95/k),100-.7*ramp(m.peak,1700*k,2400*k)),
+    snap:Math.min(ramp(m.peak,150,450/k),ramp(m.angle,30,85/k),100-.7*ramp(m.peak,1700*k,2400*k)),
     line:100-ramp(m.off,.07*k,.38*k),
     hold:ramp(m.hold,120,520/k)};
   const W={load:12,lift:18,smooth:24,snap:18,line:14,hold:14};
@@ -197,7 +199,7 @@ function say(t){if(!$('voice').checked||!window.speechSynthesis)return;try{speec
 
 // ---- Animowana instrukcja ----
 const STEPS=[['Chwyt',0,'Połóż telefon na dłoni jak piłkę: ekran na zewnątrz, góra telefonu przy palcach. Kciuk i mały palec trzymają boki.'],
-  ['Załaduj',3600,'Łokieć pod telefonem, nadgarstek odgięty, ekran patrzy w sufit. Stój nieruchomo, aż usłyszysz sygnał.'],
+  ['Załaduj',3600,'Łokieć pod telefonem, nadgarstek odgięty, ekran patrzy w sufit. Stój nieruchomo do sygnału, potem masz 6 sekund na rzut.'],
   ['Rzuć',6000,'Ugnij się lekko i jednym płynnym ruchem wyprostuj rękę w górę i do przodu.'],
   ['Trzymaj',7500,'Na końcu złam nadgarstek, palce w stronę kosza. Zostaw rękę w górze przez sekundę.']],LOOP=10400;
 // czas, ramię, przedramię, dłoń (stopnie), ugięcie
@@ -237,7 +239,7 @@ const RIM=3.05,HZ=4.6,BZ=4.98,R=.23,BR=.12;let W=0,H=0,F=1,CY=0,bg,net=0,netX=0,
 const P=(x,y,z)=>[W/2+F*x/z,CY-F*(y-1.9)/z,F/z];
 function poly(c,p,fill){c.beginPath();p.forEach((q,i)=>c[i?'lineTo':'moveTo'](q[0],q[1]));c.closePath();if(fill){c.fillStyle=fill;c.fill()}}
 function size(){const r=$('stage').getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2);if(!r.width||!r.height)return;W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;cx.setTransform(d,0,0,d,0,0);
-  F=Math.min(1.9*W,H*1.45);CY=Math.max(H*.24+F*.42,H*.72);
+  F=Math.min(1.9*W,H*1.45);CY=Math.max(H*.3+F*.42,H*.72);
   bg=document.createElement('canvas');bg.width=W*d;bg.height=H*d;const c=bg.getContext('2d');c.scale(d,d);
   const hz=P(0,0,11)[1],gr=c.createLinearGradient(0,0,0,hz);gr.addColorStop(0,'#0b1a40');gr.addColorStop(1,'#1d428a');c.fillStyle=gr;c.fillRect(0,0,W,H);
   // trybuny
@@ -304,7 +306,7 @@ function show(m,j,r){
   $('raw').textContent=`Pomiary: nadgarstek ${f(m.peak)}°/s, obrót ${f(m.angle)}°, w górę ${f(m.vmax,1)} m/s, czas ${f(m.time/1000,2)} s, wykończenie ${f(m.hold/1000,2)} s, skręt ${f(m.off*100)}%, szarpanie ${f(m.jv,1)} / ${f(m.jr,1)}`;
   $('panel').scrollTop=0;return tip}
 function finish(buf,demo){
-  const m=measure(buf);if(!m||(!demo&&m.vmax<.35)){st='wait';hint();return}
+  const m=measure(buf);if(!m||(!demo&&m.vmax<.1)){notice('Nie widzę ruchu w górę. Spróbuj jeszcze raz.');return}
   st='fly';const r=demo?null:ref(),j=judge(m,r,+$('level').value);$('call').textContent='';
   fly(j.out,m.side,()=>{
     const hit=j.out==='swish'||j.out==='roll';$('call').textContent=calls[j.out]+(demo?' (pokaz)':'');
@@ -313,25 +315,43 @@ function finish(buf,demo){
     setTimeout(()=>{st='wait';t0=0;if(live)hint()},1500)})}
 
 // ---- Czujniki ----
-let st='wait',buf=[],still=0,t0=0,beep=0,max=0,tEnd=0,seen=0,noGyro=0;const IOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)?-1:1;
+let st='wait',buf=[],still=0,t0=0,max=0,tEnd=0,seen=0,noGyro=0;const IOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)?-1:1;
 const hint=()=>{$('call').textContent=live?'Załaduj nadgarstek i zatrzymaj':''};
 function onMotion(e){const a=e.accelerationIncludingGravity,g=e.rotationRate;if(!a||a.x==null)return;if(!g||g.alpha==null){noGyro++;return}seen++;
-  if(!live)return;push({t:e.timeStamp||performance.now(),ax:a.x*IOS,ay:a.y*IOS,az:a.z*IOS,gx:g.alpha,gy:g.beta,gz:g.gamma})}
+  if(!live)return;push({t:e.timeStamp||performance.now(),ax:a.x*IOS,ay:a.y*IOS,az:a.z*IOS,gx:g.alpha*unit,gy:g.beta*unit,gz:g.gamma*unit})}
 function push(p){
   if(st==='fly'){buf=[];return}
   buf.push(p);while(buf.length&&p.t-buf[0].t>4000)buf.shift();
   const w=mag(p.gx,p.gy,p.gz),a=mag(p.ax,p.ay,p.az),quiet=w<40&&Math.abs(a-9.81)<1.2,cos=p.az/a;
   if(!quiet)still=0;else still||=p.t;
-  const held=still?p.t-still:0;
-  if(st==='wait'){if(held>450&&cos>.5){st='armed';max=0;if(p.t-beep>2000){beep=p.t;snd.ready();try{navigator.vibrate?.(60)}catch{}}$('call').textContent='Rzucaj!';buf=buf.filter(q=>p.t-q.t<450)}}
-  else if(st==='armed'){max=Math.max(max,w);if(w>300){st='flick';max=w}
-    else if(held>450&&cos<.2){finish(buf.slice());buf=[]}
-    else if(held>450&&max>120){st='wait'}}
-  else if(st==='flick'){max=Math.max(max,w);if(w<max*.3){st='follow';tEnd=p.t}}
-  else if(st==='follow'&&p.t-tEnd>700){const b=buf;buf=[];finish(b)}
+  const held=still?p.t-still:0,dev=Math.abs(a-9.81);
+  if(live){top=Math.max(w,top*.93);$('mfill').style.width=clamp(top/8,0,100)+'%';$('mnum').textContent=Math.round(top)+'°/s'}
+  if(st==='wait'){
+    if(w>60)lazy=false;
+    if(!lazy&&held>450&&cos>.4){st='armed';tArm=p.t;g0=[p.ax/a,p.ay/a,p.az/a];moved=false;snd.ready();try{navigator.vibrate?.(60)}catch{}buf=buf.filter(q=>p.t-q.t<450)}}
+  else{
+    const left=WINDOW-(p.t-tArm);
+    if(st==='armed'){
+      $('call').textContent='Rzucaj! '+Math.max(1,Math.ceil(left/1000));
+      if(w>80||dev>2.5){st='move';tMove=tPrev=p.t;max=w;sum=0}
+      else if(left<=0){if(moved)notice('Nie wykryłem rzutu. Rusz ręką szybciej.');else{st='wait';lazy=true;$('call').textContent='Rusz telefonem, żeby rzucać dalej'}}}
+    else if(st==='move'){
+      max=Math.max(max,w);moved=true;
+sum+=w*Math.min(.05,(p.t-tPrev)/1000);tPrev=p.t;
+      if(max>150&&w<max*.3){st='follow';tEnd=p.t}
+      else if(held>500){
+        // grawitacja mówi o obrocie, a żyroskop nie: radiany zamiast stopni albo martwy żyroskop
+        const tilt=Math.acos(clamp((p.ax*g0[0]+p.ay*g0[1]+p.az*g0[2])/a,-1,1))/D;
+        if(tilt>30&&sum<tilt*.2){if(sum>.2){unit=1/D;for(const q of buf){q.gx*=unit;q.gy*=unit;q.gz*=unit}done()}else notice('Żyroskop nie działa. Sprawdź w Chrome zgodę na czujniki ruchu.')}
+        else if(max>150||cos<.3)done();else st='armed'}
+      else if(p.t-tMove>3500){if(max>150)done();else notice('Nie wykryłem rzutu. Rusz ręką szybciej.')}}
+    else if(st==='follow'){if(w>max){max=w;st='move'}else if(p.t-tEnd>(max<300?900:700))done()}}
 }
+const WINDOW=6000;let tArm=0,tMove=0,tPrev=0,sum=0,g0=[0,0,1],moved=false,lazy=false,unit=1,top=0;
+function done(){const b=buf;buf=[];finish(b)}
+function notice(t){st='wait';lazy=true;buf=[];still=0;$('call').textContent=t;say(t)}
 let perm=null;try{window.claude?.use?.('permissions').then(p=>perm=p,()=>{})}catch{}
-function off(msg){live=false;$('intro').hidden=false;$('nosens').textContent=msg;$('nosens').hidden=false;$('start').textContent='Spróbuj ponownie';$('call').textContent='';$('nosens').scrollIntoView({block:'center'})}
+function off(msg){live=false;$('meter').hidden=true;$('intro').hidden=false;$('nosens').textContent=msg;$('nosens').hidden=false;$('start').textContent='Spróbuj ponownie';$('call').textContent='';$('nosens').scrollIntoView({block:'center'})}
 $('start').onclick=async()=>{
   audio();$('nosens').hidden=true;const inApp='Brak sygnału z czujników. W aplikacji Claude są zablokowane: otwórz tę stronę w Chrome lub Safari na telefonie i zezwól na czujniki ruchu.';
   try{if(perm)await perm.request(['motion'])}catch{}
@@ -339,7 +359,7 @@ $('start').onclick=async()=>{
   seen=noGyro=0;removeEventListener('devicemotion',onMotion);addEventListener('devicemotion',onMotion);$('call').textContent='Sprawdzam czujniki';
   await new Promise(r=>setTimeout(r,1200));
   if(!seen)return off(noGyro?'Ten telefon nie podaje danych z żyroskopu, a bez niego nie ocenię nadgarstka.':inApp);
-  live=true;st='wait';buf=[];score();hint();$('intro').hidden=true;
+  live=true;st='wait';buf=[];score();hint();$('intro').hidden=true;$('meter').hidden=false;
   try{await navigator.wakeLock?.request('screen')}catch{}
   try{await document.documentElement.requestFullscreen?.();await screen.orientation?.lock?.('portrait')}catch{}
 };
