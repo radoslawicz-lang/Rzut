@@ -42,8 +42,8 @@ button.line{background:none;color:var(--w);box-shadow:inset 0 0 0 2px #ffffff80}
 #panel:has(#intro:not([hidden])){max-height:78%;flex-shrink:0}#stage:has(+style+#panel #intro:not([hidden])){min-height:0}
 #how{width:100%;max-height:250px;display:block;background:var(--deep);border-radius:8px;margin-top:10px}
 #how text{font:600 14px Barlow,sans-serif;fill:#fff}
-#tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:8px}
-#tabs button{font-size:17px;min-height:44px;padding:4px;background:var(--deep);color:var(--w)}#tabs button[aria-pressed=true]{background:var(--w);color:var(--deep)}
+#tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-top:8px}
+#tabs button{font-size:16px;min-height:44px;padding:3px;background:var(--deep);color:var(--w)}#tabs button[aria-pressed=true]{background:var(--w);color:var(--deep)}
 #cap{min-height:4.4em;margin:8px 0!important}
 .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}.row button{flex:1 1 130px}
 .warn{background:var(--w);color:#8d0b20;padding:10px 12px;border-radius:8px;font-weight:600}
@@ -76,6 +76,7 @@ select{background:var(--deep);color:var(--w);border:2px solid #ffffff80;border-r
     <small id="raw"></small>
     <div class="row"><button id="pin">Ten rzut to mój wzorzec</button><button class="line" id="reset">Nowa sesja</button></div>
   </div>
+  <div class="row"><button class="line" id="hear">Posłuchaj sygnałów</button></div>
   <div class="opts"><button class="line" id="help">Instrukcja</button>
     <label>Poziom <select id="level"><option value="1.35">Luźny</option><option value="1" selected>Normalny</option><option value=".75">Zawodowy</option></select></label>
     <label><input type="checkbox" id="voice" checked> Głos trenera</label>
@@ -183,7 +184,7 @@ const ref=()=>store.pin||(S.good.length?average(S.good):null);
 function score(){$('made').textContent=S.made+'/'+S.shots;$('streak').textContent=S.streak;$('best').textContent=store.best||0}
 
 // ---- Dźwięk ----
-let ac,noise;
+let ac,noise,air=null;const buzz=x=>{try{navigator.vibrate?.(x)}catch{}};
 function audio(){try{ac??=new(window.AudioContext||window.webkitAudioContext)();ac.resume();
   if(!noise){noise=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate);const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}}catch{}}
 function hiss(f0,f1,len,vol,q=1,at=.02){if(!ac)return;const t=ac.currentTime,n=ac.createBufferSource(),f=ac.createBiquadFilter(),g=ac.createGain();n.buffer=noise;f.type='bandpass';f.Q.value=q;f.frequency.setValueAtTime(f0,t);f.frequency.exponentialRampToValueAtTime(f1,t+len);g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(vol,t+at);g.gain.exponentialRampToValueAtTime(.0001,t+len);n.connect(f).connect(g).connect(ac.destination);n.start(t,Math.random());n.stop(t+len)}
@@ -194,42 +195,61 @@ const snd={
   glass(){tone(175,82,.24,.9);tone(340,250,.14,.35,'triangle');hiss(700,300,.09,.8)},
   floor(v=1){tone(125,52,.16,.8*v);hiss(420,180,.06,.4*v)},
   cheer(){hiss(700,1100,1.7,.35,.6,.4)},
+  next(){snd.floor(.9);setTimeout(()=>snd.floor(.7),330);setTimeout(()=>hiss(900,500,.07,.7),620)},
+  release(){hiss(500,3200,.16,.9,.8,.03)},
+  idle(){tone(520,300,.3,.25)},
+  // lot: ton wznosi się do szczytu łuku i opada w stronę kosza
+  flight(T=1.2){if(!ac)return;snd.end();const t=ac.currentTime,o=ac.createOscillator(),g=ac.createGain();o.type='triangle';o.frequency.setValueAtTime(420,t);o.frequency.linearRampToValueAtTime(980,t+T*.5);o.frequency.linearRampToValueAtTime(520,t+T);g.gain.setValueAtTime(.0001,t);g.gain.linearRampToValueAtTime(.22,t+.12);g.gain.setValueAtTime(.22,t+T);g.gain.linearRampToValueAtTime(.0001,t+T+.15);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+T+.2);air=[o,g]},
+  end(){if(!air)return;try{const t=ac.currentTime;air[1].gain.cancelScheduledValues(t);air[1].gain.setTargetAtTime(.0001,t,.015);air[0].stop(t+.1)}catch{}air=null},
   ready(){tone(880,880,.11,.35);setTimeout(()=>tone(1320,1320,.14,.35),110)}};
-function say(t){if(!$('voice').checked||!window.speechSynthesis)return;try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='pl-PL';u.rate=1.1;speechSynthesis.speak(u)}catch{}}
+// cb: po wypowiedzi (albo po limicie, bo onend bywa zawodne)
+function say(t,cb){let ok=false;const fin=()=>{if(!ok){ok=true;cb?.()}};if(!$('voice').checked||!window.speechSynthesis)return void setTimeout(fin,900);
+  try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='pl-PL';u.rate=1.15;u.onend=u.onerror=()=>setTimeout(fin,150);speechSynthesis.speak(u);setTimeout(fin,4500)}catch{fin()}}
+function nextBall(){if(st!=='fly'&&st!=='wait')return;snd.next();buzz([40,280,40]);$('call').textContent='Następna piłka. Załaduj';clearTimeout(tn);tn=setTimeout(()=>{st='wait';buf=[];still=0},700)}
+let tn=0;
 
 // ---- Animowana instrukcja ----
 const STEPS=[['Chwyt',0,'Połóż telefon na dłoni jak piłkę: ekran na zewnątrz, góra telefonu przy palcach. Kciuk i mały palec trzymają boki.'],
-  ['Załaduj',3600,'Łokieć pod telefonem, nadgarstek odgięty, ekran patrzy w sufit. Stój nieruchomo do sygnału, potem masz 6 sekund na rzut.'],
-  ['Rzuć',6000,'Ugnij się lekko i jednym płynnym ruchem wyprostuj rękę w górę i do przodu.'],
-  ['Trzymaj',7500,'Na końcu złam nadgarstek, palce w stronę kosza. Zostaw rękę w górze przez sekundę.']],LOOP=10400;
+  ['Druga ręka',3600,'Dołóż drugą dłoń z boku, jakbyś trzymał piłkę. Tylko podpiera, nie pcha: przy wyrzucie sama odpada.'],
+  ['Załaduj',6600,'Łokieć pod telefonem, nadgarstek odgięty, ekran patrzy w sufit. Stój nieruchomo do sygnału, potem masz 6 sekund na rzut.'],
+  ['Rzuć',9000,'Ugnij się lekko i jednym płynnym ruchem wyprostuj rękę w górę. Druga dłoń puszcza telefon tuż przed wyrzutem.'],
+  ['Trzymaj',10500,'Na końcu złam nadgarstek, palce w stronę kosza. Zostaw rękę w górze przez sekundę.']],LOOP=13400;
 // czas, ramię, przedramię, dłoń (stopnie), ugięcie
 const KEYS=[[3600,8,95,188,0],[6000,8,95,188,0],[6500,-14,100,190,9],[7300,58,74,140,-3],[7650,64,68,-35,-5],[9700,64,68,-35,-5],[10400,8,95,188,0]];
 const calm=matchMedia('(prefers-reduced-motion:reduce)').matches,ease=x=>x*x*(3-2*x);let ht=0,hp=0,step=-1;
 $('tabs').innerHTML=STEPS.map((q,i)=>`<button data-i="${i}">${q[0]}</button>`).join('');
 $('tabs').onclick=e=>{const i=e.target.dataset.i;if(i!=null)goto(+i)};
-function goto(i){ht=STEPS[i][1]+(calm?[2800,1200,1100,900][i]:0);draw()}
+function goto(i){ht=STEPS[i][1]+(calm?[2800,2300,1200,1100,900][i]:0);draw()}
 const BALL=(x,y,r)=>`<g transform="translate(${x} ${y})"><circle r="${r}" fill="#ee7a2b"/><path d="M0-${r}V${r}M-${r} 0H${r}" stroke="#3a1705" stroke-width="1.5"/></g>`;
 function grip(t){
   const k=ease(clamp((t-300)/1000,0,1)),c=ease(clamp((t-1400)/600,0,1)),y=(1-k)*150,f=(x1,y1,x2,y2,w=19)=>`<path d="M${x1} ${y1}L${x2} ${y2}" stroke-width="${w}"/>`,m=(a,b)=>a+(b-a)*c;
-  const lab=clamp((t-2000)/300,0,1);
+  const lab=clamp((t-2000)/300,0,1)*clamp((3900-t)/300,0,1),h=ease(clamp((t-3900)/900,0,1)),l2=clamp((t-4900)/300,0,1),hx=(-120*(1-h)).toFixed(1);
   return `<g stroke="#e9b48c" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M180 215V170" stroke-width="52"/><rect x="147" y="118" width="66" height="50" rx="14" fill="#e9b48c" stroke-width="16"/>${f(170,115,167,36)}${f(190,115,191,30)}${f(209,118,213,44)}</g>
   <g transform="translate(0 ${-y})"><rect x="151" y="42" width="60" height="118" rx="9" fill="#0b1a40" stroke="#fff" stroke-width="3"/><circle cx="181" cy="51" r="2.5" fill="#fff"/>${BALL(181,102,16)}</g>
   <g stroke="#f2c5a2" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-width="17"><path d="M218 150L${m(252,232)} ${m(118,116)}L${m(262,206)} ${m(92,100)}"/><path d="M143 126L${m(136,138)} ${m(92,98)}L${m(130,155)} ${m(62,82)}"/></g>
-  <g opacity="${lab}"><text x="246" y="104">kciuk</text><text x="124" y="86" text-anchor="end">mały palec</text><text x="228" y="38">góra telefonu</text><path d="M224 34L200 46" stroke="#ff5a6e" stroke-width="3" stroke-linecap="round"/><text x="122" y="150" text-anchor="end">ekran na zewnątrz</text></g>`}
+  <g opacity="${lab}"><text x="246" y="104">kciuk</text><text x="124" y="86" text-anchor="end">mały palec</text><text x="228" y="38">góra telefonu</text><path d="M224 34L200 46" stroke="#ff5a6e" stroke-width="3" stroke-linecap="round"/><text x="122" y="150" text-anchor="end">ekran na zewnątrz</text></g>
+  <circle cx="181" cy="102" r="${70+4*l2}" fill="#ee7a2b" fill-opacity="${.16*l2}" stroke="#ee7a2b" stroke-width="2.5" stroke-dasharray="7 7" opacity="${l2}"/>
+  <g transform="translate(${hx} ${(40*(1-h)).toFixed(1)})" opacity="${h>0?1:0}" stroke="#d99a6f" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M64 215L112 142" stroke-width="30"/><path d="M114 138L132 104" stroke-width="30"/><path d="M130 100L143 46" stroke-width="17"/><path d="M126 100L128 52" stroke-width="16"/><path d="M128 122L164 124" stroke-width="16"/></g>
+  <g opacity="${l2}"><text x="264" y="46">jak na piłce</text><text x="262" y="150">kciuki blisko</text><text x="262" y="168">siebie</text><text x="14" y="40">druga dłoń</text><text x="14" y="58">z boku, lekko</text></g>`}
 function throwing(t){
   let i=0;while(i<KEYS.length-2&&t>=KEYS[i+1][0])i++;const A=KEYS[i],B=KEYS[i+1],k=ease(clamp((t-A[0])/(B[0]-A[0]),0,1)),v=A.map((x,j)=>x+(B[j]-x)*k);
   const go=(q,a,l)=>[q[0]+Math.cos(a*D)*l,q[1]-Math.sin(a*D)*l],d=v[4],S=[112,126+d],E=go(S,v[1],44),Q=go(E,v[2],42),T=go(Q,v[3],25),n=v[3]-90,p1=go(go(Q,v[3],5),n,11),p2=go(go(Q,v[3],33),n,11),pt=q=>q.map(x=>x.toFixed(1)).join(' ');
   const b=(t-7480)/1150,x=172+(303-172)*b,y=22+(62-22)*b-4*34*b*(1-b),fall=clamp((t-8630)/450,0,1);
+  // druga ręka: podpiera telefon, potem odpada
+  const fr=ease(clamp((t-7120)/300,0,1))*(1-ease(clamp((t-9700)/600,0,1))),mid=[(p1[0]+p2[0])/2-2,(p1[1]+p2[1])/2+4],G=[mid[0]+(164-mid[0])*fr,mid[1]+(84-mid[1])*fr],
+    L=Math.min(83,Math.hypot(G[0]-S[0],G[1]-S[1])),ga=Math.atan2(S[1]-G[1],G[0]-S[0])/D,be=Math.acos(clamp((44*44+L*L-42*42)/(88*L),-1,1))/D,E2=go(S,ga-be,44),Q2=go(S,ga,L);
   let o=`<path d="M0 190H360" stroke="#b87a42" stroke-width="20"/><path d="M334 180V24" stroke="#0b1a40" stroke-width="9"/><path d="M326 22V68" stroke="#fff" stroke-width="5"/>`;
   if(b>0&&b<1)o+=BALL(x.toFixed(1),Math.max(12,y).toFixed(1),10);else if(b>=1&&fall<1)o+=BALL(303,(62+fall*50).toFixed(1),10);
   o+=`<path d="M289 65l5 26h17l6-26M295 78h20" stroke="#fff" stroke-width="2" fill="none"/><path d="M287 64H326" stroke="#ff3b4e" stroke-width="5" stroke-linecap="round"/>`;
+  o+=`<path d="M${pt(S)}L${pt(E2)}L${pt(Q2)}L${pt(go(Q2,fr>0?80:ga+20,13))}" stroke="#b97b52" stroke-width="12" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
   o+=`<g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M104 ${160+d}L${112+d*1.3} ${172+d/2}L104 198M104 ${160+d}L${100+d*1.3} ${174+d/2}L88 198" stroke="#fff" stroke-width="13"/><path d="M106 ${132+d}L104 ${160+d}" stroke="#c8102e" stroke-width="30"/><circle cx="104" cy="${92+d}" r="15" fill="#e9b48c"/><path d="M90 ${88+d}a15 15 0 0 1 24-7" stroke="#3a1705" stroke-width="8"/>
   <path d="M${pt(S)}L${pt(E)}L${pt(Q)}" stroke="#e9b48c" stroke-width="13"/><path d="M${pt(Q)}L${pt(T)}" stroke="#f2c5a2" stroke-width="11"/><path d="M${pt(p1)}L${pt(p2)}" stroke="#0b1a40" stroke-width="10"/><path d="M${pt(p1)}L${pt(p2)}" stroke="#fff" stroke-width="6"/></g>`;
   if(t>4500&&t<6000){const z=((t-4500)%750)/750;o+=`<circle cx="${(p1[0]+p2[0])/2}" cy="${p1[1]}" r="${12+z*24}" fill="none" stroke="#ff5a6e" stroke-width="3" opacity="${1-z}"/><text x="176" y="60">sygnał: rzucaj!</text>`}
   if(t>6500&&t<7500)o+=`<path d="M190 120V62M178 75l12-14 12 14" stroke="#ff5a6e" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
-  if(t>7800&&t<9700)o+=`<text x="172" y="120">trzymaj</text><rect x="172" y="128" width="90" height="8" rx="4" fill="#1d428a"/><rect x="172" y="128" width="${90*clamp((t-7800)/1500,0,1)}" height="8" rx="4" fill="#ff5a6e"/>`;
+  if(t>7000&&t<7900)o+=`<text x="206" y="130">druga ręka</text><text x="206" y="147">puszcza</text>`;
+  if(t>7900&&t<9700)o+=`<text x="172" y="120">trzymaj</text><rect x="172" y="128" width="90" height="8" rx="4" fill="#1d428a"/><rect x="172" y="128" width="${90*clamp((t-7800)/1500,0,1)}" height="8" rx="4" fill="#ff5a6e"/>`;
   return o}
-function draw(){const n=STEPS.reduce((a,q,i)=>ht>=q[1]?i:a,0);$('how').innerHTML=ht<3600?grip(ht):throwing(ht);
+function draw(){const n=STEPS.reduce((a,q,i)=>ht>=q[1]?i:a,0);$('how').innerHTML=ht<6600?grip(ht):throwing(ht-3000);
   if(n!==step){step=n;$('cap').textContent=STEPS[n][2];[...$('tabs').children].forEach((b,i)=>b.setAttribute('aria-pressed',i===n))}}
 function play(t){const dt=Math.min(50,t-hp);hp=t;if(!$('intro').hidden){ht=(ht+dt)%LOOP;draw()}requestAnimationFrame(play)}
 goto(0);if(!calm)requestAnimationFrame(play);
@@ -272,6 +292,7 @@ function scene(){
   poly(cx,[P(-.94,2.84,BZ),P(.94,2.84,BZ),P(.94,2.93,BZ),P(-.94,2.93,BZ)],'#c8102e');
   poly(cx,[P(-.09,2.98,BZ),P(.09,2.98,BZ),P(.09,3.1,HZ+R),P(-.09,3.1,HZ+R)],'#a50d26');
   const p=fl?.p,inside=fl?.inside;
+  if(fl&&!inside&&fl.path.length>=fl.n)fl.trail.forEach((q,i)=>{const[x,y,z]=P(...q);cx.globalAlpha=.03*i;cx.fillStyle='#ffb066';cx.beginPath();cx.arc(x,y,BR*z*(.35+.045*i),0,7);cx.fill()});cx.globalAlpha=1;
   hoop(false);if(p&&inside)ball(p,fl.spin);hoop(true);if(p&&!inside)ball(p,fl.spin);
   if(!p&&!fl){ball([0,1.42,1.15],.5)}
 }
@@ -288,12 +309,16 @@ function path(out,side){
 let raf=0,pt=0;
 function frame(t){const dt=Math.min(.04,(t-pt)/1000||0);pt=t;raf=0;
   net=net>.01?net*Math.exp(-dt*3.2):0;shake=shake>.01?shake*Math.exp(-dt*5):0;
-  if(fl){fl.t+=dt;fl.spin-=dt*9;let s=fl.path[0];
-    while(s&&fl.t>=s.T){fl.t-=s.T;fl.from=s.q;s.hit?.();if(fl.path.length===fl.n){fl.done()}fl.path.shift();s=fl.path[0]}
-    if(!s)fl=null;else{const k=fl.t/s.T,f=fl.from,g=s.inside?1.5:4.9,vy=(s.q[1]-f[1])/s.T+g*s.T;fl.p=[f[0]+(s.q[0]-f[0])*k,f[1]+vy*fl.t-g*fl.t*fl.t,f[2]+(s.q[2]-f[2])*k];fl.inside=!!s.inside}}
+  if(fl){fl.t+=dt;fl.spin-=dt*9;if(fl.wait)fl.t=Math.min(fl.t,1.02);let q=fl.path[0];
+    while(q&&fl.t>=q.T){fl.t-=q.T;fl.from=q.q;fl.fix=null;snd.end();q.hit?.();if(fl.path.length===fl.n)fl.done();fl.path.shift();q=fl.path[0]}
+    if(!q)fl=null;else{fl.p=pos(q,fl.from,fl.t);if(fl.fix){const k=(q.T-fl.t)/fl.fix.r;fl.p=fl.p.map((v,i)=>v+fl.fix.d[i]*k)}fl.inside=!!q.inside;fl.trail.push(fl.p);if(fl.trail.length>14)fl.trail.shift()}}
   scene();if(fl||net||shake)kick()}
 function kick(){if(!raf)raf=requestAnimationFrame(frame)}
-function fly(out,side,done){const p=path(out,side);const lastIdx={swish:1,roll:3,glass:2,rim:1,air:2}[out];fl={path:p,n:p.length-lastIdx+1,t:0,from:[0,1.42,1.15],p:[0,1.42,1.15],spin:0,done};pt=performance.now();kick()}
+function pos(q,f,t){const k=t/q.T,g=q.inside?1.5:4.9,vy=(q.q[1]-f[1])/q.T+g*q.T;return[f[0]+(q.q[0]-f[0])*k,f[1]+vy*t-g*t*t,f[2]+(q.q[2]-f[2])*k]}
+// piłka rusza od razu, a cel dostaje, gdy ruch zostanie oceniony
+function launch(){const o=[0,1.42,1.15];fl={path:[seg([0,RIM+.1,HZ],1.2)],n:-1,t:0,from:o,p:o,spin:0,wait:true,trail:[]};snd.release();snd.flight(1.18);buzz(35);$('call').textContent='';pt=performance.now();kick()}
+function land(out,side,done){if(!fl?.wait)launch();const p=path(out,side),was=pos(fl.path[0],fl.from,fl.t),now=pos(p[0],fl.from,fl.t);
+  fl.fix={d:was.map((v,i)=>v-now[i]),r:p[0].T-fl.t};fl.path=p;fl.n=p.length-{swish:1,roll:3,glass:2,rim:1,air:2}[out]+1;fl.done=done;fl.wait=false}
 
 // ---- Wynik ----
 function show(m,j,r){
@@ -308,11 +333,11 @@ function show(m,j,r){
 function finish(buf,demo){
   const m=measure(buf);if(!m||(!demo&&m.vmax<.1)){notice('Nie widzę ruchu w górę. Spróbuj jeszcze raz.');return}
   st='fly';const r=demo?null:ref(),j=judge(m,r,+$('level').value);$('call').textContent='';
-  fly(j.out,m.side,()=>{
-    const hit=j.out==='swish'||j.out==='roll';$('call').textContent=calls[j.out]+(demo?' (pokaz)':'');
+  land(j.out,m.side,()=>{
+    const hit=j.out==='swish'||j.out==='roll';$('call').textContent=calls[j.out]+(demo?' (pokaz)':'');buzz(hit?160:[50,60,50]);
     if(!demo){S.shots++;if(hit){S.made++;S.streak++;S.good=[...S.good,m].slice(-5)}else S.streak=0;if(S.streak>(store.best||0)){store.best=S.streak;save()}last=m;score()}
-    $('pin').hidden=demo;const tip=show(m,j,r);if(!demo)setTimeout(()=>say(tip),500);
-    setTimeout(()=>{st='wait';t0=0;if(live)hint()},1500)})}
+    $('pin').hidden=demo;const tip=show(m,j,r);
+    setTimeout(()=>{if(live)say(calls[j.out]+' '+tip,nextBall);else st='wait'},900)})}
 
 // ---- Czujniki ----
 let st='wait',buf=[],still=0,t0=0,max=0,tEnd=0,seen=0,noGyro=0;const IOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)?-1:1;
@@ -328,17 +353,18 @@ function push(p){
   if(live){top=Math.max(w,top*.93);$('mfill').style.width=clamp(top/8,0,100)+'%';$('mnum').textContent=Math.round(top)+'°/s'}
   if(st==='wait'){
     if(w>60)lazy=false;
-    if(!lazy&&held>450&&cos>.4){st='armed';tArm=p.t;g0=[p.ax/a,p.ay/a,p.az/a];moved=false;snd.ready();try{navigator.vibrate?.(60)}catch{}buf=buf.filter(q=>p.t-q.t<450)}}
+    if(!lazy&&held>450&&cos>.4){st='armed';tArm=p.t;rel=false;g0=[p.ax/a,p.ay/a,p.az/a];moved=false;snd.ready();buzz(60);buf=buf.filter(q=>p.t-q.t<450)}}
   else{
     const left=WINDOW-(p.t-tArm);
     if(st==='armed'){
-      $('call').textContent='Rzucaj! '+Math.max(1,Math.ceil(left/1000));
+      const c='Rzucaj! '+Math.max(1,Math.ceil(left/1000));if($('call').textContent!==c)$('call').textContent=c;
       if(w>80||dev>2.5){st='move';tMove=tPrev=p.t;max=w;sum=0}
-      else if(left<=0){if(moved)notice('Nie wykryłem rzutu. Rusz ręką szybciej.');else{st='wait';lazy=true;$('call').textContent='Rusz telefonem, żeby rzucać dalej'}}}
+      else if(left<=0){if(moved)notice('Nie wykryłem rzutu. Rusz ręką szybciej.');else{st='wait';lazy=true;snd.idle();$('call').textContent='Rusz telefonem, żeby rzucać dalej'}}}
     else if(st==='move'){
       max=Math.max(max,w);moved=true;
 sum+=w*Math.min(.05,(p.t-tPrev)/1000);tPrev=p.t;
-      if(max>150&&w<max*.3){st='follow';tEnd=p.t}
+      if(max>150&&w<max*.3){st='follow';tEnd=p.t;if(!rel&&(max>300||cos<.5)){rel=true;tRel=p.t;launch()}}
+      else if(rel&&p.t-tRel>900)done()
       else if(held>500){
         // grawitacja mówi o obrocie, a żyroskop nie: radiany zamiast stopni albo martwy żyroskop
         const tilt=Math.acos(clamp((p.ax*g0[0]+p.ay*g0[1]+p.az*g0[2])/a,-1,1))/D;
@@ -347,9 +373,9 @@ sum+=w*Math.min(.05,(p.t-tPrev)/1000);tPrev=p.t;
       else if(p.t-tMove>3500){if(max>150)done();else notice('Nie wykryłem rzutu. Rusz ręką szybciej.')}}
     else if(st==='follow'){if(w>max){max=w;st='move'}else if(p.t-tEnd>(max<300?900:700))done()}}
 }
-const WINDOW=6000;let tArm=0,tMove=0,tPrev=0,sum=0,g0=[0,0,1],moved=false,lazy=false,unit=1,top=0;
+const WINDOW=6000;let rel=false,tRel=0,tArm=0,tMove=0,tPrev=0,sum=0,g0=[0,0,1],moved=false,lazy=false,unit=1,top=0;
 function done(){const b=buf;buf=[];finish(b)}
-function notice(t){st='wait';lazy=true;buf=[];still=0;$('call').textContent=t;say(t)}
+function notice(t){st='fly';if(fl?.wait){fl=null;snd.end();kick()}buf=[];$('call').textContent=t;say(t,nextBall)}
 let perm=null;try{window.claude?.use?.('permissions').then(p=>perm=p,()=>{})}catch{}
 function off(msg){live=false;$('meter').hidden=true;$('intro').hidden=false;$('nosens').textContent=msg;$('nosens').hidden=false;$('start').textContent='Spróbuj ponownie';$('call').textContent='';$('nosens').scrollIntoView({block:'center'})}
 $('start').onclick=async()=>{
@@ -359,12 +385,13 @@ $('start').onclick=async()=>{
   seen=noGyro=0;removeEventListener('devicemotion',onMotion);addEventListener('devicemotion',onMotion);$('call').textContent='Sprawdzam czujniki';
   await new Promise(r=>setTimeout(r,1200));
   if(!seen)return off(noGyro?'Ten telefon nie podaje danych z żyroskopu, a bez niego nie ocenię nadgarstka.':inApp);
-  live=true;st='wait';buf=[];score();hint();$('intro').hidden=true;$('meter').hidden=false;
+  live=true;st='wait';buf=[];score();hint();snd.next();$('intro').hidden=true;$('meter').hidden=false;
   try{await navigator.wakeLock?.request('screen')}catch{}
   try{await document.documentElement.requestFullscreen?.();await screen.orientation?.lock?.('portrait')}catch{}
 };
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live){st='wait';buf=[];audio();try{navigator.wakeLock?.request('screen').catch(()=>{})}catch{}}});
 const demo=g=>{if(st==='fly')return;audio();finish(fake(g),true)};
+$('hear').onclick=()=>{if(st==='fly'||live)return;audio();st='fly';[['Kozłowanie: następna piłka',snd.next],['Dwa tony: rzucaj',snd.ready],['Świst i ton: piłka leci',()=>{snd.release();snd.flight()}],['Siatka: czysty rzut',()=>{snd.net();net=1;kick()}],['Obręcz',()=>{snd.rim();shake=1;kick()}],['Tablica',snd.glass],['',()=>st='wait']].forEach(([t,f],i)=>setTimeout(()=>{$('call').textContent=t;f()},i*1700))};
 $('help').onclick=()=>{$('intro').hidden=false;$('res').hidden=true;$('panel').scrollTop=0;goto(0)};
 $('dg').onclick=()=>demo(true);$('db').onclick=()=>demo(false);
 $('pin').onclick=()=>{if(!last)return;store.pin=last;save();$('pin').textContent='Wzorzec zapisany';setTimeout(()=>$('pin').textContent='Ten rzut to mój wzorzec',1500)};
