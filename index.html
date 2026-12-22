@@ -39,7 +39,7 @@ button.line{background:none;color:var(--w);box-shadow:inset 0 0 0 2px #ffffff80}
   <canvas id="cv" role="img" aria-label="Kosz z tablicą w hali"></canvas>
   <div id="board"><div>Trafione / rzuty<b class="n" id="made">0/0</b></div><div>Seria<b class="n" id="streak">0</b></div><div>Rekord serii<b class="n" id="best">0</b></div></div>
   <div id="meter" hidden><span>Ruch</span><i><u id="mfill"></u></i><span id="mnum">0°/s</span></div>
-  <div id="ver">wersja 22.12.2026 13:49</div>
+  <div id="ver">wersja 22.12.2026 14:57</div>
   <div id="call" data-p="" aria-live="polite"><b id="big"></b><span id="sub"></span></div>
 </main>
 <style>
@@ -54,6 +54,7 @@ button.line{background:none;color:var(--w);box-shadow:inset 0 0 0 2px #ffffff80}
 #norms{margin-top:10px}.nm{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.85fr) minmax(0,1fr) minmax(0,1.15fr);gap:4px 8px;font-size:15px;padding:6px 0;border-bottom:1px solid #ffffff30}.nm b{font-weight:600}.nm.h{color:var(--soft);font-size:13px}
 #src a{color:#fff}#recs summary span{margin-left:8px;color:var(--soft);font-weight:400}
 .an{width:100%;display:block;background:var(--deep);border-radius:8px;margin-top:12px}.an text{font:400 12px Barlow,sans-serif;fill:#cfdbf5}.an .t{font-weight:600;font-size:14px;fill:#fff}
+#need{margin:4px 0 0!important;font-size:15px;color:var(--soft)}
 .key{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:14px;margin:8px 0!important}.key i{width:22px;border-top:3px solid #fff}.key i+i,.key .d,.key .z{margin-left:12px}.key .d{border-top:3px dashed #ff5a6e}.key .z{height:14px;border:0;background:#ff5a6e66}
 .bad{list-style:none;counter-reset:n;margin:0;padding:0}.bad li{counter-increment:n;position:relative;padding:9px 0 9px 36px;border-top:1px solid #ffffff30;line-height:1.35}.bad li::before{content:counter(n);position:absolute;left:0;top:9px;width:24px;height:24px;border-radius:50%;background:#fff;color:var(--red);font-weight:600;text-align:center;line-height:24px}.bad b{display:block}.bad span{display:block;color:#ffc2ca}.bad span::before{content:"Powinno być: ";font-weight:600}
 #list button{display:grid;grid-template-columns:3.4em minmax(0,1fr) auto;gap:10px;width:100%;text-align:left;font:600 16px/1.2 Barlow,sans-serif;background:none;color:#fff;border-radius:0;border-bottom:1px solid #ffffff30;padding:10px 0}#list button[aria-current=true]{background:var(--deep);padding-inline:8px}
@@ -90,6 +91,7 @@ details{margin-top:10px}summary{min-height:44px;display:flex;align-items:center;
   </div>
   <div id="res" hidden>
     <div id="head"><b class="n" id="total"></b><p id="tip"></p></div>
+    <p id="need"></p>
     <div id="an"></div>
     <details id="more"><summary>Punkty i normy</summary>
     <div id="bars"></div>
@@ -111,10 +113,11 @@ details{margin-top:10px}summary{min-height:44px;display:flex;align-items:center;
   <details id="set"><summary>Ustawienia, dźwięki i pokaz</summary>
   <div class="row"><button class="line" id="hear">Posłuchaj sygnałów</button></div>
   <div class="opts">
-    <label>Poziom <select id="level"><option value="easy">Luźny</option><option value="normal" selected>Normalny</option><option value="pro">Zawodowy</option></select></label>
+    <label>Poziom <select id="level"><option value="auto" selected>Dopasowuje się</option><option value="easy">Luźny</option><option value="normal">Normalny</option><option value="pro">Zawodowy</option></select></label>
     <label><input type="checkbox" id="voice" checked> Głos trenera</label>
   </div>
   <div class="row"><button class="line" id="dg">Pokaz: ładny rzut</button><button class="line" id="db">Pokaz: szarpany</button></div>
+  <small>„Dopasowuje się”: po trafieniu gra wymaga 2 punktów więcej, po pudle 3 mniej.</small>
   <small>Pokaz używa symulowanego ruchu i nie liczy się do wyniku.</small>
   </details>
   <button class="line" id="help">Instrukcja</button>
@@ -187,37 +190,40 @@ const NORM={angle:{pro:140,sd:20,nov:110},peak:{pro:1000,sd:250},time:{pro:.39,s
 const ideal=t=>{const g=(c,w)=>Math.exp(-(((t-c)/w)**2)/2);return Math.max(0,370*g(-.03,.095)+650*g(0,.045)-120*g(-.24,.06))};
 // jak powinno być: ułożenie ekranu (0 = w sufit, 180 = w podłogę)
 const idealTilt=t=>{let a=20;for(let x=-.45;x<Math.min(t,.4);x+=.01)a+=ideal(x)*.01;return a};
-// k = tolerancja, j = tolerancja szarpania, roll = od ilu punktów wpada, swish = od ilu czysto
-const LEVELS={easy:{k:1.8,j:1.1,roll:42,swish:66,ang:[25,95],pk:[130,450],tm:[.7,1.3]},normal:{k:1.4,j:1,roll:55,swish:76,ang:[45,118],pk:[180,620],tm:[.57,1.05]},pro:{k:1,j:.85,roll:68,swish:84,ang:[80,130],pk:[350,850],tm:[.48,.8]}};
-function judge(m,ref,lv='normal'){
-  const{k,j,roll,swish,ang,pk,tm}=LEVELS[lv]||LEVELS.normal;
+// roll = od ilu punktów wpada. "auto" zaczyna od 66 i sam się przesuwa: po trafieniu +2, po pudle -3
+const LEVELS={auto:66,easy:52,normal:66,pro:85};
+const MINP=50,MAXP=95;
+// punkty = bliskość wzorca: 100 tylko przy wzorcu, każde odchylenie kosztuje (d = odległość w odchyleniach)
+function judge(m,ref,lv='normal',need){
+  const roll=need??LEVELS[lv]??LEVELS.normal,swish=Math.round(roll+(100-roll)*.5),P=(v,k)=>Math.max(0,v)/k,q=(...d)=>100*Math.exp(-d.reduce((t,x)=>t+x*x,0)/2),t=m.time/1000;
   const c={
-    load:100-ramp(m.load,40*k,78*k),
-    lift:Math.min(ramp(m.vmax,.2,1.1/k),100-.7*ramp(m.vmax,4.5*k,7*k)),
-    smooth:Math.min(100-ramp(m.jv,1.25*j,2.1*j),100-ramp(m.jr,1.5*j,2.6*j),100-ramp(m.stop,200*k,650*k)),
-    snap:Math.min(ramp(m.peak,...pk),ramp(m.angle,...ang),100-.7*ramp(m.peak,1700*k,2400*k)),
-    tempo:100-ramp(m.time/1000,...tm),
-    line:100-ramp(m.off,.09*k,.45*k),
-    hold:ramp(m.hold,20,400/k)};
-  const W={load:10,lift:14,smooth:27,snap:20,tempo:9,line:10,hold:10};
-  let tot=Object.keys(W).reduce((t,x)=>t+W[x]*c[x],0)/100;
-  // pudło z góry tylko przy naprawdę szarpanym albo mocno skręconym ruchu
+    load:q(P(m.load-25,24)),
+    lift:q(P(1.7-m.vmax,.65),P(m.vmax-4.2,1.3)),
+    smooth:q(P(m.jr-1.02,.55),P(m.jv-.95,.4),P(m.stop-60,220)),
+    // 110° (początkujący) = ok. 73 pkt, 1000°/s = pełne punkty, 600°/s = ok. 60 pkt
+    snap:Math.sqrt(q(P(140-m.angle,38),P(m.angle-170,40))*q(P(Math.log(1000/m.peak),.5),P(Math.log(m.peak/1400),.3))),
+    // 0,39 s = pełne punkty, 0,60 s (początkujący) = ok. 50 pkt
+    tempo:q(P(t-.42,.155),P(.22-t,.06)),
+    line:q(P(m.off-.02,.2)),
+    hold:q(P(450-m.hold,240))};
+  const W={load:10,lift:12,smooth:26,snap:22,tempo:10,line:10,hold:10},v=Object.keys(W).map(x=>c[x]).sort((a,b)=>a-b);
+  // dwa najsłabsze elementy ważą dodatkowo: jednego dużego błędu nie zakryje reszta
+  let tot=.7*Object.keys(W).reduce((t,x)=>t+W[x]*c[x],0)/100+.3*(v[0]+v[1])/2;
   if(c.smooth<25||c.line<10)tot=Math.min(tot,roll-4);
-  // opuszczenie ręki albo zastój zabiera czysty rzut, ale nie trafienie
-  if(c.hold<15||m.stop>300)tot=Math.min(tot,swish-1);
+  if(c.hold<25||m.stop>300)tot=Math.min(tot,swish-1);
   // powtarzalność tylko pokazujemy: nie zmienia punktów
   if(ref)c.rep=similarity(m,ref);
-  for(const x in c)c[x]=Math.round(c[x]);tot=Math.round(tot);
-  const worst=Object.keys(c).filter(x=>x!=='rep').reduce((a,b)=>c[b]<c[a]?b:a),strong=m.vmax>4.5*k||m.peak>1700*k;
-  const out=tot>=swish?'swish':tot>=roll?'roll':(worst==='lift'||worst==='snap')&&!strong&&c[worst]<30?'air':strong||worst==='hold'||worst==='smooth'?'glass':'rim';
+  for(const x in c)c[x]=Math.round(c[x]);tot=Math.max(0,Math.round(tot));
+  const worst=Object.keys(c).filter(x=>x!=='rep').reduce((a,b)=>c[b]<c[a]?b:a),strong=m.vmax>5||m.peak>1800;
+  const out=tot>=swish?'swish':tot>=roll?'roll':(worst==='lift'||worst==='snap')&&!strong&&c[worst]<40?'air':strong||worst==='hold'||worst==='smooth'?'glass':'rim';
   return{c,tot,worst,strong,out,roll};
 }
 // co poszło źle: [klucz, co było, jak powinno być]
-function faults(q){const m=q.m,c=q.c,L=LEVELS[q.lv]||LEVELS.normal,f=(v,d=0)=>v.toFixed(d).replace('.',',');if(!m)return[['snap','Dłoń nie przeszła do przodu, więc gra nie uznała rzutu.','Złam nadgarstek tak, żeby ekran skończył w stronę podłogi.']];
-  const T={load:[`Nadgarstek za mało odgięty: ekran ${f(m.load)}° od sufitu.`,'Przed wyrzutem ekran prawie w sufit, najwyżej ok. 40°.'],
-    lift:m.vmax>4*L.k?[`Za mocne wyjście w górę: ${f(m.vmax,1)} m/s.`,'Spokojniej, siła ma iść z nóg i rytmu.']:[`Za słabe wyjście w górę: ${f(m.vmax,1)} m/s.`,'Wyprostuj rękę do końca, co najmniej ok. 1 m/s.'],
-    smooth:m.stop>200*L.k?[`Ręka stanęła na ${f(m.stop/1000,2)} s przed wyrzutem.`,'Od załadowania do wyrzutu bez przerwy.']:['Szarpnięcia: Twoja linia skacze w górę i w dół.','Jeden równy łuk, który rośnie aż do wypuszczenia.'],
-    snap:m.peak>1700*L.k?[`Za gwałtowny nadgarstek: ${f(m.peak)}°/s.`,'U zawodników ok. 1000°/s.']:[`Za słaby nadgarstek: ${f(m.peak)}°/s, obrót ${f(m.angle)}°.`,`Zawodnicy: ok. 1000°/s i 140°. Na tym poziomie wystarczy ${L.pk[1]}°/s i ${L.ang[1]}°.`],
+function faults(q){const m=q.m,c=q.c,f=(v,d=0)=>v.toFixed(d).replace('.',',');if(!m)return[['snap','Dłoń nie przeszła do przodu, więc gra nie uznała rzutu.','Złam nadgarstek tak, żeby ekran skończył w stronę podłogi.']];
+  const T={load:[`Nadgarstek za mało odgięty: ekran ${f(m.load)}° od sufitu.`,'Przed wyrzutem ekran prawie w sufit, najwyżej ok. 25°.'],
+    lift:m.vmax>4.2?[`Za mocne wyjście w górę: ${f(m.vmax,1)} m/s.`,'Spokojniej, siła ma iść z nóg i rytmu.']:[`Za słabe wyjście w górę: ${f(m.vmax,1)} m/s.`,'Wyprostuj rękę do końca, co najmniej ok. 1,7 m/s.'],
+    smooth:m.stop>180?[`Ręka stanęła na ${f(m.stop/1000,2)} s przed wyrzutem.`,'Od załadowania do wyrzutu bez przerwy.']:['Szarpnięcia: Twoja linia skacze w górę i w dół.','Jeden równy łuk, który rośnie aż do wypuszczenia.'],
+    snap:m.peak>1400?[`Za gwałtowny nadgarstek: ${f(m.peak)}°/s.`,'U zawodników ok. 1000°/s.']:[`Za słaby nadgarstek: ${f(m.peak)}°/s, obrót ${f(m.angle)}°.`,'U zawodników ok. 1000°/s i 140°.'],
     tempo:[`Za wolny wyrzut: ${f(m.time/1000,2)} s.`,'Zawodnicy ok. 0,39 s, początkujący ok. 0,60 s.'],
     line:['Dłoń skręciła na bok przy wyrzucie.','Palce prosto na kosz, bez kręcenia nadgarstkiem.'],
     hold:[`Dłoń opadła ${f(m.hold/1000,2)} s po wyrzucie.`,'Zostaw ją w górze ok. pół sekundy.']};
@@ -248,7 +254,7 @@ const calls={swish:'Czysto w siatkę',roll:'Od obręczy, ale wpada',rim:'Odbita 
 let store={};try{store=JSON.parse(localStorage.getItem('czystyrzut')||'{}')}catch{}
 let S={made:0,shots:0,streak:0,good:[]},last=null,live=false;
 const save=()=>{try{localStorage.setItem('czystyrzut',JSON.stringify(store))}catch{}};
-store.level={'1.35':'easy','1':'normal','.75':'pro'}[store.level]||store.level;if(store.level in LEVELS)$('level').value=store.level;if(store.voice===false)$('voice').checked=false;
+if(store.mig!==4){store.mig=4;delete store.level;store.need=LEVELS.auto}if(store.level in LEVELS)$('level').value=store.level;const need=()=>$('level').value==='auto'?(store.need??LEVELS.auto):LEVELS[$('level').value];if(store.voice===false)$('voice').checked=false;
 $('level').onchange=e=>{store.level=e.target.value;save()};$('voice').onchange=e=>{store.voice=e.target.checked;save()};
 const ref=()=>S.good.length>1?average(S.good):null;
 function score(){$('made').textContent=S.made+'/'+S.shots;$('streak').textContent=S.streak;$('best').textContent=store.best||0}
@@ -289,7 +295,7 @@ const STEPS=[['Chwyt',0,'Złap telefon ukośnie, jak na co dzień: palec wskazuj
   ['Komendy',6600,'Trzymaj telefon nisko. Głos mówi „Przygotuj się”, a po sekundzie „Rzuć!”. Od tej chwili gra nagrywa ruch i masz 7 sekund.'],
   ['Rzut',8300,'Jednym ruchem, bez zatrzymania: podnieś, załaduj nadgarstek i wyprostuj rękę w górę. Ton i wibracje idą za ręką.'],
   ['Wykończenie',10100,'Złam nadgarstek, ekran w stronę podłogi, i zostaw rękę w górze. Świst, mocna wibracja i napis „Rzucone!” znaczą, że rzut się liczy.'],
-  ['Wynik',12500,'Siatka to trafienie, obręcz albo tablica to zwykle pudło. Pod wynikiem zobaczysz wykres: gdzie był błąd i jak powinno być. Opuść rękę i czekaj na komendę.']],LOOP=16200;
+  ['Wynik',12500,'Siatka to trafienie, obręcz albo tablica to zwykle pudło. Po trafieniu poprzeczka idzie w górę. Pod wynikiem zobaczysz wykres: gdzie był błąd i jak powinno być. Opuść rękę i czekaj na komendę.']],LOOP=16200;
 // czas, ramię, przedramię, dłoń (stopnie), ugięcie, strona dłoni (-1 spód, 1 wierzch)
 const KEYS=[[3600,-78,4,8,0,-1],[5300,-78,4,8,0,-1],[5750,-30,60,100,2,.2],[6150,6,95,186,6,1],[6330,-6,99,190,9,1],[6850,58,74,140,-3,1],[7120,64,68,-35,-5,1],[9400,64,68,-35,-5,1],[9850,0,40,30,0,-.4],[10400,-78,4,8,0,-1]];
 const calm=matchMedia('(prefers-reduced-motion:reduce)').matches,ease=x=>x*x*(3-2*x);let ht=0,hp=0,step=-1;
@@ -436,16 +442,16 @@ function show(m,j,r,rec){
   $('intro').hidden=$('first').hidden=true;$('res').hidden=false;$('total').textContent=j.tot;
   const tip=m.stop>300&&j.worst==='smooth'?'Zatrzymałeś rękę przed wyrzutem. Załaduj i rzuć jednym ciągiem.':j.strong?'Za mocno. Zwolnij, siła ma iść z nóg i rytmu.':j.c[j.worst]>=80?'Wzorowo. Zapamiętaj ten ruch i powtórz.':tips[j.worst];$('tip').textContent=tip;
   $('bars').innerHTML=Object.keys(names).map(k=>k in j.c?`<div class="bar${j.c[k]<60?' low':''}"><span>${names[k]}</span><i><u style="width:${j.c[k]}%"></u></i><em>${j.c[k]}</em></div>`:'').join('');
-  norms(m);$('an').innerHTML=rec?analysis(rec):'';
+  $('need').textContent=`Do trafienia trzeba było ${j.roll} pkt.`+(rec&&$('level').value==='auto'&&$('call').textContent.indexOf('Pokaz')<0?` Następny rzut: ${need()} pkt.`:'');norms(m);$('an').innerHTML=rec?analysis(rec):'';
   const f=(v,d=0)=>v.toFixed(d).replace('.',',');
   $('raw').textContent=raw(m)+(ac?.outputLatency?`, opóźnienie dźwięku ${Math.round(ac.outputLatency*1000)} ms`:'');
   $('panel').scrollTop=0;return tip}
 function finish(buf,demo){
   const m=measure(buf,demo?null:tRel);if(!m){notice('Za krótki ruch. Spróbuj jeszcze raz.');return}
-  st='fly';const r=demo?null:ref(),j=judge(m,r,$('level').value);const rec=pack(buf,demo?buf[0].t+1610:tRel,{m,j,lv:$('level').value});if(!demo)keep(rec);
+  st='fly';const r=demo?null:ref(),j=judge(m,r,$('level').value,need());const rec=pack(buf,demo?buf[0].t+1610:tRel,{m,j,lv:$('level').value});if(!demo)keep(rec);
   land(j.out,m.side,()=>{
     const hit=j.out==='swish'||j.out==='roll';phase(hit?'hit':'miss',hit?'Trafiony!':'Pudło',(demo?'Pokaz. ':'')+calls[j.out]);buzz(hit?160:[50,60,50]);
-    if(!demo){S.shots++;if(hit){S.made++;S.streak++;S.good=[...S.good,m].slice(-5)}else S.streak=0;if(S.streak>(store.best||0)){store.best=S.streak;save()}last=m;score()}
+    if(!demo){S.shots++;if(hit){S.made++;S.streak++;S.good=[...S.good,m].slice(-5)}else S.streak=0;if($('level').value==='auto'){store.need=clamp(j.roll+(hit?2:-3),MINP,MAXP);save()}if(S.streak>(store.best||0)){store.best=S.streak;save()}last=m;score()}
     setTimeout(()=>{show(m,j,r,rec)},300);
     if(live){toWait();setTimeout(()=>say((hit?'Trafiony. ':'Pudło. ')+(j.strong?'Lżej':j.c[j.worst]>=80?'':m.stop>300&&j.worst==='smooth'?'Bez zatrzymania':quick[j.worst])),120)}
     else setTimeout(()=>{st='wait';phase('')},1600)})}
@@ -466,7 +472,7 @@ function analysis(q){
   // telefon wykrywa wypuszczenie tuż obok szczytu: wzorzec ustawiamy na szczycie
   const c0=k?k.pk:0,A=-.85,B=.6,X=t=>34+(clamp(t,A,B)-A)/(B-A)*318,mx=Math.max(1100,...F.map(f=>f.w)),Y1=v=>148-v/mx*112,Y2=v=>300-v/180*104,vis=F.filter(f=>f.t>=A&&f.t<=B),
     ln=(pts,col,w,dash='')=>`<path d="M${pts.map(p=>p.map(v=>v.toFixed(1)).join(' ')).join('L')}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linejoin="round" ${dash}/>`,ts=[];for(let t=c0-.45;t<=B;t+=.012)ts.push(t);
-  const zone={load:k&&[1,k.lo-.07,k.lo+.07],smooth:k&&(q.m.stop>200*(LEVELS[q.lv]||LEVELS.normal).k?[0,k.sa,k.sa+q.m.stop/1000]:[0,k.on,k.b]),snap:k?[0,k.pk-.08,k.pk+.08]:[1,.02,.5],tempo:k&&[0,k.on,k.pk],line:k&&[0,k.b,k.e],hold:k&&[1,k.e+q.m.hold/1000,k.e+q.m.hold/1000+.22],lift:k&&[1,k.on,k.pk]};
+  const zone={load:k&&[1,k.lo-.07,k.lo+.07],smooth:k&&(q.m.stop>180?[0,k.sa,k.sa+q.m.stop/1000]:[0,k.on,k.b]),snap:k?[0,k.pk-.08,k.pk+.08]:[1,.02,.5],tempo:k&&[0,k.on,k.pk],line:k&&[0,k.b,k.e],hold:k&&[1,k.e+q.m.hold/1000,k.e+q.m.hold/1000+.22],lift:k&&[1,k.on,k.pk]};
   const used=[[],[]];let z='',num='';bad.forEach(([n],i)=>{const g=zone[n];if(!g)return;const[r,a,b]=g,x1=X(a),x2=Math.max(X(b),x1+8),top=r?196:36,h=r?104:112;z+=`<rect x="${x1.toFixed(1)}" y="${top}" width="${(x2-x1).toFixed(1)}" height="${h}" fill="#ff5a6e" opacity=".28"/>`;
     let cx=(x1+x2)/2;while(used[r].some(u=>Math.abs(u-cx)<22))cx+=22;if(cx>342){cx=342;while(used[r].some(u=>Math.abs(u-cx)<22))cx-=22}used[r].push(cx);num+=`<circle cx="${cx.toFixed(1)}" cy="${top+12}" r="10" fill="#fff"/><text x="${cx.toFixed(1)}" y="${top+17}" text-anchor="middle" style="fill:#c8102e;font-weight:700">${i+1}</text>`});
   const grid=`<path d="M34 148H352M34 ${Y1(1000)}H352M34 300H352M34 ${Y2(90)}H352M34 196H352" stroke="#ffffff30"/><path d="M${X(c0)} 36V148M${X(c0)} 196V300" stroke="#ee7a2b" stroke-width="2" stroke-dasharray="4 4"/>`;
