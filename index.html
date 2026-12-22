@@ -39,7 +39,7 @@ button.line{background:none;color:var(--w);box-shadow:inset 0 0 0 2px #ffffff80}
   <canvas id="cv" role="img" aria-label="Kosz z tablicą w hali"></canvas>
   <div id="board"><div>Trafione / rzuty<b class="n" id="made">0/0</b></div><div>Seria<b class="n" id="streak">0</b></div><div>Rekord serii<b class="n" id="best">0</b></div></div>
   <div id="meter" hidden><span>Ruch</span><i><u id="mfill"></u></i><span id="mnum">0°/s</span></div>
-  <div id="ver">wersja 22.12.2026 11:06</div>
+  <div id="ver">wersja 22.12.2026 11:26</div>
   <div id="call" data-p="" aria-live="polite"><b id="big"></b><span id="sub"></span></div>
 </main>
 <style>
@@ -90,7 +90,7 @@ details{margin-top:10px}summary{min-height:44px;display:flex;align-items:center;
     <div class="row"><button id="pin">Ten rzut to mój wzorzec</button><button class="line" id="reset">Nowa sesja</button></div>
     </details>
   </div>
-  <div id="first" hidden><h2>Podnieś telefon jak piłkę nad czoło</h2><p>Gra sama wykrywa każdy rzut. Biały pasek i mocna wibracja znaczą: rzucone.</p></div>
+  <div id="first" hidden><h2>Zacznij z telefonem nisko</h2><p>Po dwóch tonach podnieś, załaduj i rzuć jednym ruchem. Następny sygnał usłyszysz po 2,5 sekundy albo gdy opuścisz rękę.</p></div>
   <details id="set"><summary>Ustawienia, dźwięki i pokaz</summary>
   <div class="row"><button class="line" id="hear">Posłuchaj sygnałów</button></div>
   <div class="opts">
@@ -114,39 +114,45 @@ const tv=a=>a.slice(1).reduce((s,v,i)=>s+Math.abs(v-a[i]),0);
 const range=a=>Math.max(...a)-Math.min(...a);
 function resample(a,n){return Array.from({length:n},(_,i)=>{const p=i*(a.length-1)/(n-1),k=Math.floor(p),f=p-k;return a[k]*(1-f)+(a[k+1]??a[k])*f})}
 
-// s: [{t(ms), ax,ay,az (z grawitacją), gx,gy,gz (stopnie/s)}]
-function measure(s){
-  const w=s.map(p=>mag(p.gx,p.gy,p.gz)),top=Math.max(...w),thr=top*.6;
-  let i=w.findIndex(v=>v>thr);if(i<0||s.length<20)return null;
-  let pk=i,e=i;for(;e<s.length-1;e++){if(w[e]>w[pk])pk=e;if(e>pk&&w[e]<w[pk]*.3)break}
-  let b=pk;while(b>0&&w[b]>w[pk]*.25)b--;
-  // początek ruchu: ostatni spokojny odcinek przed strzałem
-  let on=0;for(let k=b;k>=4;k--){let q=true;for(let j=k-4;j<=k;j++){const a=mag(s[j].ax,s[j].ay,s[j].az);if(w[j]>45||Math.abs(a-9.81)>1.3)q=false}if(q){on=k;break}}
-  const q0=Math.max(0,on-4);let u=[0,0,0];
-  for(let j=q0;j<=on;j++){u[0]+=s[j].ax;u[1]+=s[j].ay;u[2]+=s[j].az}
-  const n0=on-q0+1,g=mag(...u)/n0;u=u.map(v=>v/(g*n0));
-  const load=Math.acos(clamp(u[2],-1,1))/D;
-  // główna oś obrotu
+// Śledzi ułożenie dłoni i prędkość w górę próbka po próbce, bez czekania na bezruch.
+// tilt: 0 = ekran w sufit (nadgarstek załadowany), 90 = dłoń pionowo, 180 = ekran w podłogę
+function tracker(){let u=null,v=0,pt=0;const H=[];
+  return function(p){
+    const w=mag(p.gx,p.gy,p.gz),a=mag(p.ax,p.ay,p.az)||9.81,dt=u?clamp((p.t-pt)/1000,0,.05):0;pt=p.t;
+    if(!u)u=[p.ax/a,p.ay/a,p.az/a];
+    const x=p.gx*D,y=p.gy*D,z=p.gz*D,k=1-Math.exp(-dt/(Math.abs(a-9.81)<1?.3:3));
+    u=[u[0]-(y*u[2]-z*u[1])*dt,u[1]-(z*u[0]-x*u[2])*dt,u[2]-(x*u[1]-y*u[0])*dt].map((q,i)=>q+([p.ax,p.ay,p.az][i]/a-q)*k);const n=mag(...u);u=u.map(q=>q/n);
+    const av=p.ax*u[0]+p.ay*u[1]+p.az*u[2]-9.81;v=v*Math.exp(-dt/.7)+av*dt;
+    const tilt=Math.acos(clamp(u[2],-1,1))/D;H.push({t:p.t,w,tilt,v});while(p.t-H[0].t>800)H.shift();
+    let wm=0,lo=180,vm=-9;for(const h of H){if(p.t-h.t<320)wm=Math.max(wm,h.w);lo=Math.min(lo,h.tilt);vm=Math.max(vm,h.v)}
+    // wypuszczenie: dłoń szybko przeszła z "ekran w górę" przez pion do przodu, w trakcie ruchu w górę
+    return{w,tilt,v,av,vm,shot:wm>200&&tilt>95&&tilt-lo>38&&vm>.2}}}
+// s: [{t(ms), ax,ay,az (z grawitacją), gx,gy,gz (stopnie/s)}], tr: chwila wypuszczenia
+function measure(s,tr){
+  if(s.length<20)return null;const step=tracker(),q=s.map(step),w=q.map(h=>h.w);
+  if(tr==null){const i=q.findIndex(h=>h.shot);if(i<0)return null;tr=s[i].t}
+  let pk=-1;s.forEach((p,i)=>{if(p.t>tr-320&&p.t<tr+90&&(pk<0||w[i]>w[pk]))pk=i});if(pk<4)return null;
+  let e=pk;while(e<s.length-1&&w[e]>w[pk]*.3)e++;let b=pk;while(b>1&&w[b]>w[pk]*.35&&s[pk].t-s[b].t<350)b--;
+  // początek wyprowadzenia: dół ugięcia, czyli najmniejsza prędkość pionowa przed wyrzutem
+  const from=Math.max(0,s.findIndex(p=>p.t>s[pk].t-1000));let V=0,vlo=0,vhi=0,on=from;const vs=[];
+  for(let j=from;j<=pk;j++){V+=j>from?q[j].av*clamp((s[j].t-s[j-1].t)/1000,0,.05):0;vs.push(V);if(V<vlo+.03){vlo=Math.min(vlo,V);on=j;vhi=V}else vhi=Math.max(vhi,V)}
+  if(pk-on<4)on=Math.max(0,pk-4);const vmax=vhi-vlo;
+  let load=180;for(let j=from;j<=pk;j++)load=Math.min(load,q[j].tilt);
+  // najdłuższy zastój w ostatniej sekundzie
+  let stop=0,q0=-1;for(let j=from;j<pk;j++){if(w[j]<28&&Math.abs(q[j].av)<.7){if(q0<0)q0=j;stop=Math.max(stop,s[j].t-s[q0].t)}else q0=-1}
   const C=[[0,0,0],[0,0,0],[0,0,0]];
   for(let j=b;j<=e;j++){const v=[s[j].gx,s[j].gy,s[j].gz];for(let a=0;a<3;a++)for(let c=0;c<3;c++)C[a][c]+=v[a]*v[c]}
   let ax=[s[pk].gx,s[pk].gy,s[pk].gz];
   for(let k=0;k<25;k++){ax=C.map(r=>r[0]*ax[0]+r[1]*ax[1]+r[2]*ax[2]);const m=mag(...ax)||1;ax=ax.map(v=>v/m)}
   if(ax[0]*s[pk].gx+ax[1]*s[pk].gy+ax[2]*s[pk].gz<0)ax=ax.map(v=>-v);
-  const lam=C.map(r=>r[0]*ax[0]+r[1]*ax[1]+r[2]*ax[2]).reduce((t,v,k)=>t+v*ax[k],0),off=1-lam/((C[0][0]+C[1][1]+C[2][2])||1)+Math.max(0,1-ax[0]*ax[0]-.1);
-  // prędkość pionowa: śledzimy kierunek "góra" żyroskopem
-  let v=0,vmax=0,tv0=s[on].t,ang=0;const vert=[],rot=[];
-  for(let j=on;j<=e;j++){
-    const p=s[j],dt=j>on?clamp((p.t-s[j-1].t)/1000,0,.05):0,wx=p.gx*D,wy=p.gy*D,wz=p.gz*D;
-    u=[u[0]-(wy*u[2]-wz*u[1])*dt,u[1]-(wz*u[0]-wx*u[2])*dt,u[2]-(wx*u[1]-wy*u[0])*dt];
-    const m=mag(...u);u=u.map(x=>x/m);
-    const a=p.ax*u[0]+p.ay*u[1]+p.az*u[2]-g;v+=a*dt;vert.push(a);
-    if(j<=pk&&v>vmax){vmax=v;tv0=p.t}
-    const r=p.gx*ax[0]+p.gy*ax[1]+p.gz*ax[2];rot.push(r);ang+=r*dt;
-  }
-  const pre=smooth(vert.slice(0,Math.max(4,b-on+1)),2),rr=smooth(rot.slice(0,pk-on+1),1);
+  const lam=C.map(r=>r[0]*ax[0]+r[1]*ax[1]+r[2]*ax[2]).reduce((t,v,k)=>t+v*ax[k],0);
+  // telefon może leżeć w dłoni ukośnie: liczy się tylko skręt wokół osi prostopadłej do ekranu
+  const off=1-lam/((C[0][0]+C[1][1]+C[2][2])||1)+Math.max(0,ax[2]*ax[2]-.12);
+  const rot=[],vert=[];let ang=0;for(let j=on;j<=e;j++){const g=s[j].gx*ax[0]+s[j].gy*ax[1]+s[j].gz*ax[2];rot.push(g);vert.push(q[j].av);ang+=g*(j>on?clamp((s[j].t-s[j-1].t)/1000,0,.05):0)}
+  const pre=smooth(vert.slice(0,Math.max(4,b-on+1)),2),rr=smooth(rot.slice(0,Math.max(4,pk-on+1)),1);
   const jv=range(pre)>1.5?tv(pre)/(2*range(pre)):1,jr=tv(rr)/(range(rr)||1);
   let hold=0;for(let j=e+1;j<s.length;j++){if(w[j]>130)break;hold=s[j].t-s[e].t}
-  return{load,vmax,jv,jr,peak:w[pk],angle:Math.abs(ang),off,hold,time:s[pk].t-s[on].t,side:Math.sign(s[pk].gz)||1,curve:resample(rot,40)};
+  return{v:2,load,vmax,jv,jr,stop,peak:w[pk],angle:Math.abs(ang),off,hold,time:s[pk].t-s[on].t,side:Math.sign(s[pk].gz)||1,curve:resample(rot,40)};
 }
 function similarity(m,r){
   const d=[(m.angle-r.angle)/40,(m.peak-r.peak)/(r.peak*.35),(m.time-r.time)/(r.time*.35),(m.vmax-r.vmax)/(Math.max(r.vmax,.5)*.4),(m.load-r.load)/18];
@@ -157,8 +163,8 @@ function similarity(m,r){
 function judge(m,ref,k=1){
   const c={
     load:100-ramp(m.load,38*k,75*k),
-    lift:Math.min(ramp(m.vmax,.3,1.2/k),100-.7*ramp(m.vmax,4*k,6*k)),
-    smooth:Math.min(100-ramp(m.jv,1.4*k,2.9*k),100-ramp(m.jr,1.5*k,3.2*k)),
+    lift:Math.min(ramp(m.vmax,.3,1.2/k),100-.7*ramp(m.vmax,4.5*k,7*k)),
+    smooth:Math.min(100-ramp(m.jv,1.4*k,2.9*k),100-ramp(m.jr,1.5*k,3.2*k),100-ramp(m.stop,160*k,600*k)),
     snap:Math.min(ramp(m.peak,150,450/k),ramp(m.angle,30,85/k),100-.7*ramp(m.peak,1700*k,2400*k)),
     line:100-ramp(m.off,.07*k,.38*k),
     hold:ramp(m.hold,100,Math.min(480/k,500))};
@@ -169,21 +175,22 @@ function judge(m,ref,k=1){
   if(c.smooth<60||c.hold<25)tot=Math.min(tot,64);
   if(c.lift<20)tot=Math.min(tot,60);
   for(const x in c)c[x]=Math.round(c[x]);tot=Math.round(tot);
-  const worst=Object.keys(c).reduce((a,b)=>c[b]<c[a]?b:a),strong=m.vmax>4*k||m.peak>1700*k;
+  const worst=Object.keys(c).reduce((a,b)=>c[b]<c[a]?b:a),strong=m.vmax>4.5*k||m.peak>1700*k;
   const out=tot>=80?'swish':tot>=66?'roll':(worst==='lift'||worst==='snap')&&!strong&&c[worst]<30?'air':strong||worst==='hold'||worst==='smooth'?'glass':'rim';
   return{c,tot,worst,strong,out};
 }
 function average(list){const r={};for(const k of['load','vmax','angle','peak','time'])r[k]=list.reduce((t,m)=>t+m[k],0)/list.length;r.curve=list[0].curve.map((_,i)=>list.reduce((t,m)=>t+m.curve[i],0)/list.length);return r}
-// symulowany rzut do pokazu i testów
-function fake(good,rnd=Math.random){
-  const s=[],G=(t,c,w)=>Math.exp(-(((t-c)/w)**2)/2),L=(20+rnd()*8)*D,pk=good?880+rnd()*60:640+rnd()*250;let th=0,pv=0;
-  for(let t=0;t<2150;t+=16){
-    let v=-.4*G(t,640,60)+2*G(t,1000,95),w=pk*G(t,1130,45)+110*G(t,960,110),gz=good?40*G(t,1130,45):330*G(t,1110,60);
-    if(!good&&t>620&&t<1250){v+=.22*Math.sin(t/19);w+=170*Math.sin(t/24)}
-    if(!good&&t>1330)w-=420*G(t,1430,60);
-    const a=t?(v-pv)/.016:0;pv=v;th+=w*.016*D;
-    const f=9.81+a,y=Math.sin(L+th),z=Math.cos(L+th),n=()=>(rnd()-.5)*.25;
-    s.push({t,ax:n(),ay:f*y+n(),az:f*z+n(),gx:w+n()*8,gy:n()*8,gz:gz+n()*8});
+// symulowany rzut do pokazu i testów: telefon nisko, podniesienie z załadowaniem i wyrzut jednym ciągiem
+function fake(good,rnd=Math.random,o={}){
+  const s=[],G=(t,c,w)=>Math.exp(-(((t-c)/w)**2)/2),pk=(good?880+rnd()*60:640+rnd()*250)*(o.k||1),A=(o.skew??-25)*D;let u=[0,Math.sin(42*D),Math.cos(42*D)],pv=0;const gap=o.gap||0;
+  for(let t=0;t<2750+gap;t+=16){const T=t-gap;
+    let v=.9*G(t,700,150)*(o.lift??1)-.35*G(T,1130,60)+2*(o.lift??1)*G(T,1480,95),w=pk*G(T,1610,45)+110*G(T,1440,110)-60*G(t,650,140),gz=(good?40:330)*G(T,good?1610:1590,good?45:60);
+    if(!good&&T>1100&&T<1730){v+=.22*Math.sin(t/19);w+=170*Math.sin(t/24)}
+    if(!good&&T>1810)w-=420*G(T,1910,60);
+    const a=t?(v-pv)/.016:0;pv=v;const yaw=300*G(t,680,150),g=[w+u[0]*yaw,u[1]*yaw,gz+u[2]*yaw],r=g.map(q=>q*D*.016);
+    u=[u[0]-(r[1]*u[2]-r[2]*u[1]),u[1]-(r[2]*u[0]-r[0]*u[2]),u[2]-(r[0]*u[1]-r[1]*u[0])];const m=mag(...u);u=u.map(q=>q/m);
+    const f=9.81+a,n=()=>(rnd()-.5)*.25,R=(x,y)=>[x*Math.cos(A)-y*Math.sin(A),x*Math.sin(A)+y*Math.cos(A)],[ax,ay]=R(u[0]*f,u[1]*f),[gx,gy]=R(g[0],g[1]);
+    s.push({t,ax:ax+n(),ay:ay+n(),az:u[2]*f+n(),gx:gx+n()*8,gy:gy+n()*8,gz:g[2]+n()*8});
   }return s}
 </script>
 
@@ -200,7 +207,7 @@ let S={made:0,shots:0,streak:0,good:[]},last=null,live=false;
 const save=()=>{try{localStorage.setItem('czystyrzut',JSON.stringify(store))}catch{}};
 if(store.level)$('level').value=store.level;if(store.voice===false)$('voice').checked=false;
 $('level').onchange=e=>{store.level=e.target.value;save()};$('voice').onchange=e=>{store.voice=e.target.checked;save()};
-const ref=()=>store.pin||(S.good.length?average(S.good):null);
+const ref=()=>(store.pin?.v===2&&store.pin)||(S.good.length?average(S.good):null);
 function score(){$('made').textContent=S.made+'/'+S.shots;$('streak').textContent=S.streak;$('best').textContent=store.best||0}
 
 // ---- Dźwięk ----
@@ -217,7 +224,6 @@ const snd={
   glass(){tone(175,82,.24,.9);tone(340,250,.14,.35,'triangle');hiss(700,300,.09,.8)},
   floor(v=1){tone(125,52,.16,.8*v);hiss(420,180,.06,.4*v)},
   cheer(){hiss(700,1100,1.7,.35,.6,.4)},
-  next(){snd.floor(1);setTimeout(()=>hiss(900,500,.07,.8,1,.004),230)},
   release(){hiss(1200,3600,.13,1.1,.8,.004)},
   idle(){tone(520,300,.3,.25)},
   // lot: ton wznosi się do szczytu łuku i opada w stronę kosza
@@ -227,21 +233,21 @@ const snd={
 // cb: po wypowiedzi (albo po limicie, bo onend bywa zawodne)
 function say(t,cb,lim=4500){let ok=false;const fin=()=>{if(!ok){ok=true;cb?.()}};if(!$('voice').checked||!window.speechSynthesis)return void setTimeout(fin,250);
   try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='pl-PL';u.rate=1.15;u.onend=u.onerror=()=>setTimeout(fin,40);speechSynthesis.speak(u);setTimeout(fin,lim)}catch{fin()}}
-function nextBall(){if(st!=='fly'&&st!=='wait')return;st='wait';buf=[];still=0;snd.next();buzz([30,200,20]);hint()}
+
 
 
 // ---- Animowana instrukcja ----
-const STEPS=[['Chwyt',0,'Połóż telefon na dłoni jak piłkę: ekran na zewnątrz, góra telefonu przy palcach. Kciuk i mały palec trzymają boki.'],
+const STEPS=[['Chwyt',0,'Złap telefon ukośnie, jak na co dzień: palec wskazujący na środku górnej krawędzi, trzy palce z lewej, kciuk na klawiszach głośności.'],
   ['Druga ręka',3600,'Dołóż drugą dłoń z boku, jakbyś trzymał piłkę. Tylko podpiera, nie pcha: przy wyrzucie sama odpada.'],
-  ['Załaduj',6600,'Łokieć pod telefonem, nadgarstek odgięty, ekran patrzy w sufit. Stój nieruchomo do sygnału, potem masz 6 sekund na rzut.'],
-  ['Rzuć',9000,'Ugnij się lekko i jednym płynnym ruchem wyprostuj rękę w górę. Druga dłoń puszcza telefon tuż przed wyrzutem.'],
-  ['Trzymaj',10500,'Na końcu złam nadgarstek, palce w stronę kosza. Zostaw rękę w górze przez sekundę.']],LOOP=13400;
-// czas, ramię, przedramię, dłoń (stopnie), ugięcie
-const KEYS=[[3600,8,95,188,0],[6000,8,95,188,0],[6500,-14,100,190,9],[7300,58,74,140,-3],[7650,64,68,-35,-5],[9700,64,68,-35,-5],[10400,8,95,188,0]];
+  ['Sygnał',6600,'Zacznij z telefonem nisko. Dwa tony to start. Następny sygnał będzie po 2,5 sekundy albo gdy opuścisz rękę.'],
+  ['Rzuć',8300,'Jednym ruchem, bez zatrzymania: podnieś, załaduj nadgarstek i wyprostuj rękę w górę.'],
+  ['Trzymaj',10100,'Na końcu złam nadgarstek, ekran w stronę podłogi. Zostaw rękę w górze przez chwilę.']],LOOP=13400;
+// czas, ramię, przedramię, dłoń (stopnie), ugięcie, strona dłoni (-1 spód, 1 wierzch)
+const KEYS=[[3600,-78,4,8,0,-1],[5300,-78,4,8,0,-1],[5750,-30,60,100,2,.2],[6150,6,95,186,6,1],[6330,-6,99,190,9,1],[6850,58,74,140,-3,1],[7120,64,68,-35,-5,1],[9400,64,68,-35,-5,1],[9850,0,40,30,0,-.4],[10400,-78,4,8,0,-1]];
 const calm=matchMedia('(prefers-reduced-motion:reduce)').matches,ease=x=>x*x*(3-2*x);let ht=0,hp=0,step=-1;
 $('tabs').innerHTML=STEPS.map((q,i)=>`<button data-i="${i}">${q[0]}</button>`).join('');
 $('tabs').onclick=e=>{const i=e.target.dataset.i;if(i!=null)goto(+i)};
-function goto(i){ht=STEPS[i][1]+(calm?[2800,2300,1200,1100,900][i]:0);draw()}
+function goto(i){ht=STEPS[i][1]+(calm?[2800,2300,1000,800,900][i]:0);draw()}
 const BALL=(x,y,r)=>`<g transform="translate(${x} ${y})"><circle r="${r}" fill="#ee7a2b"/><path d="M0-${r}V${r}M-${r} 0H${r}" stroke="#3a1705" stroke-width="1.5"/></g>`;
 const SK='#eab78f',SK2='#d79a70',INK='#0a1430',GL='#ffffff',GL2='#ff4d5e';
 // kreskówkowe rękawice: grube palce wzdłuż krzywej a-c-b, sklejone w jeden kształt ze wspólnym obrysem
@@ -261,22 +267,28 @@ function hand(fill,o){const L=`stroke="${INK}" stroke-width="3.4" stroke-linecap
 function grip(t){
   const k=ease(clamp((t-300)/900,0,1)),c0=clamp((t-1350)/650,0,1),c=ease(c0)+.16*Math.sin(c0*Math.PI)*(c0>.5?1:0),m=(a,b)=>a+(b-a)*c;
   const lab=clamp((t-2000)/300,0,1)*clamp((3900-t)/300,0,1),h0=clamp((t-3900)/900,0,1),h=ease(h0),l2=clamp((t-4900)/300,0,1);
-  // palce ruszają się, dopóki nie złapią telefonu
-  const w1=3.5*(1-ease(c0))+.5,w2=3.5*(1-h)+.5,sw=Math.sin(t/190),pop=1+.05*Math.sin(clamp((t-1900)/350,0,1)*Math.PI);
-  const A=hand(GL,{wig:i=>Math.sin(t/170+i)*w1,lean:m(-9+sw*3,15),tc:[m(222,232),m(132,136)],tt:[m(243,199)+sw*w1,m(84,104)],cuff:'#c8102e',band:'#fff'}),
-    B=hand(GL2,{wig:i=>Math.sin(t/170+i)*w2,lean:-5*(1-h),tc:[222,134],tt:[236+sw*w2,106],cuff:'#fff',band:'#1d428a',crease:0});
-  return `<g transform="translate(182 110) scale(${pop.toFixed(3)}) translate(-182 -110)">${A.back}
-  <g transform="translate(0 ${(-(1-k)*170).toFixed(1)})"><rect x="156" y="50" width="47" height="91" rx="8" fill="#1d428a" stroke="${INK}" stroke-width="8"/><rect x="156" y="50" width="47" height="91" rx="8" fill="#1d428a" stroke="#cfdbf5" stroke-width="3"/><path d="M173 57h13" stroke="#cfdbf5" stroke-width="2.6" stroke-linecap="round"/>${buddy(179,86,15,t)}</g>${A.pinky}${A.thumb}</g>
-  <g opacity="${lab}"><text x="250" y="116">kciuk</text><text x="120" y="86" text-anchor="end">mały palec</text><text x="232" y="38">góra telefonu</text><path d="M228 36L206 47" stroke="#ff5a6e" stroke-width="3" stroke-linecap="round"/><text x="120" y="142" text-anchor="end">ekran</text><text x="120" y="159" text-anchor="end">na zewnątrz</text></g>
-  <circle cx="179" cy="98" r="84" fill="none" stroke="#ee7a2b" stroke-width="3" stroke-dasharray="8 8" stroke-dashoffset="${(-t/60).toFixed(1)}" opacity="${l2}"/>
-  <g transform="translate(${(-150*(1-h)-4*Math.sin(h0*Math.PI)).toFixed(1)} ${(40*(1-h)).toFixed(1)})" opacity="${h>0?1:0}"><g transform="translate(-71 8) rotate(13 172 150)">${B.back}${B.pinky}${B.thumb}</g></g>
-  <g opacity="${l2}"><text x="272" y="42">jak na piłce</text><text x="272" y="158">kciuki blisko</text><text x="272" y="175">siebie</text><text x="8" y="24">druga dłoń</text><text x="8" y="41">z boku</text></g>`}
+  const w1=3.5*(1-ease(c0))+.4,w2=3.5*(1-h)+.5,wig=i=>Math.sin(t/170+i)*w1,L=`stroke="${INK}" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"`,P=(d,f=GL)=>`<path d="${d}" fill="${f}" ${L}/>`;
+  const B=hand(GL2,{wig:i=>Math.sin(t/170+i)*w2,lean:-5*(1-h),tc:[222,134],tt:[236+Math.sin(t/190)*w2,106],cuff:'#fff',band:'#1d428a',crease:0});
+  // wszystko w układzie telefonu, potem całość ukośnie
+  const side=(y,i)=>{const x=m(-17+wig(i)*.6,0),a=m(-24,-4);return `<g transform="translate(${x.toFixed(1)} 0) rotate(${a.toFixed(1)} 146 ${y})">${P(`M146 ${y-9}H164a9 9 0 0 1 0 18H146a9 9 0 0 1 0-18Z`)}</g>`};
+  const ix=m(190,184)+wig(5)*.8,iy=m(14,30)+wig(6);
+  return `<g transform="rotate(-20 182 105)">
+  ${P(limb([206,150],[202,192],[186,250],56,50))}<path d="M146 209L212 233" stroke="${INK}" stroke-width="20"/><path d="M147 209L211 232" stroke="#c8102e" stroke-width="14"/><path d="M147 209L211 232" stroke="#fff" stroke-width="4"/>
+  ${P(limb([204,120],[205,66],[ix,iy],24,18))}${P('M160 72Q170 58 204 62Q232 78 236 120Q238 156 222 172Q196 184 168 170Z')}
+  <g transform="translate(0 ${(-(1-k)*190).toFixed(1)})"><rect x="153" y="44" width="60" height="116" rx="10" fill="#1d428a" stroke="${INK}" stroke-width="8"/><path d="M215 66v14M215 86v14" stroke="#ff5a6e" stroke-width="5" stroke-linecap="round"/><rect x="153" y="44" width="60" height="116" rx="10" fill="#1d428a" stroke="#cfdbf5" stroke-width="3"/><path d="M175 52h16" stroke="#cfdbf5" stroke-width="2.6" stroke-linecap="round"/>${buddy(183,108,17,t)}</g>
+  <g opacity="${clamp((c0-.45)*4,0,1)}">${P(`M${(ix-9.5).toFixed(1)} ${iy.toFixed(1)}a9.5 9.5 0 0 1 19 0V${(iy+18).toFixed(1)}a9.5 9.5 0 0 1-19 0Z`)}</g>
+  ${side(74,0)}${side(96,1.2)}${side(118,2.4)}
+  ${P(limb([222,150],[m(258,240),m(120,112)],[m(262,212),m(70,78)],27,19))}<path d="${oval(217,154,14,13)}" fill="${GL}"/></g>
+  <g opacity="${lab}"><text x="196" y="22">wskazujący na środku</text><text x="100" y="92" text-anchor="end">3 palce</text><text x="100" y="109" text-anchor="end">z lewej</text><text x="252" y="84">kciuk na</text><text x="252" y="101">głośności</text></g>
+  <circle cx="182" cy="102" r="88" fill="none" stroke="#ee7a2b" stroke-width="3" stroke-dasharray="8 8" stroke-dashoffset="${(-t/60).toFixed(1)}" opacity="${l2}"/>
+  <g transform="translate(${(-150*(1-h)-4*Math.sin(h0*Math.PI)).toFixed(1)} ${(40*(1-h)).toFixed(1)})" opacity="${h>0?1:0}"><g transform="translate(-76 26) rotate(6 172 150)">${B.back}${B.pinky}${B.thumb}</g></g>
+  <g opacity="${l2}"><text x="276" y="42">jak na piłce</text><text x="262" y="188">tylko podpiera</text><text x="8" y="24">druga dłoń</text><text x="8" y="41">z boku</text></g>`}
 function throwing(t){
   let i=0;while(i<KEYS.length-2&&t>=KEYS[i+1][0])i++;const A=KEYS[i],B=KEYS[i+1],k=ease(clamp((t-A[0])/(B[0]-A[0]),0,1)),v=A.map((x,j)=>x+(B[j]-x)*k);
-  const go=(q,a,l)=>[q[0]+Math.cos(a*D)*l,q[1]-Math.sin(a*D)*l],d=v[4],S=[112,126+d],E=go(S,v[1],44),Q=go(E,v[2],42),T=go(Q,v[3],25),n=v[3]-90,p1=go(go(Q,v[3],5),n,11),p2=go(go(Q,v[3],33),n,11),pt=q=>q.map(x=>x.toFixed(1)).join(' ');
-  const b=(t-7480)/1150,x=172+(303-172)*b,y=22+(62-22)*b-4*34*b*(1-b),fall=clamp((t-8630)/450,0,1);
+  const go=(q,a,l)=>[q[0]+Math.cos(a*D)*l,q[1]-Math.sin(a*D)*l],d=v[4],S=[112,126+d],E=go(S,v[1],44),Q=go(E,v[2],42),T=go(Q,v[3],25),n=v[3]-90,sd=v[5],p1=go(go(Q,v[3],5),n,11*sd),p2=go(go(Q,v[3],33),n,11*sd),pt=q=>q.map(x=>x.toFixed(1)).join(' ');
+  const b=(t-7000)/1150,x=172+(303-172)*b,y=22+(62-22)*b-4*34*b*(1-b),fall=clamp((t-8150)/450,0,1);
   // druga ręka: podpiera telefon, potem odpada
-  const fr=ease(clamp((t-7120)/300,0,1))*(1-ease(clamp((t-9700)/600,0,1))),mid=[(p1[0]+p2[0])/2-2,(p1[1]+p2[1])/2+4],G=[mid[0]+(164-mid[0])*fr,mid[1]+(84-mid[1])*fr],
+  const fr=ease(clamp((t-6650)/300,0,1))*(1-ease(clamp((t-9700)/500,0,1))),mid=[(p1[0]+p2[0])/2-2,(p1[1]+p2[1])/2+4],G=[mid[0]+(164-mid[0])*fr,mid[1]+(84-mid[1])*fr],
     L=Math.min(83,Math.hypot(G[0]-S[0],G[1]-S[1])),ga=Math.atan2(S[1]-G[1],G[0]-S[0])/D,be=Math.acos(clamp((44*44+L*L-42*42)/(88*L),-1,1))/D,E2=go(S,ga-be,44),Q2=go(S,ga,L);
   let o=`<path d="M0 190H360" stroke="#b87a42" stroke-width="20"/><path d="M334 180V24" stroke="#0b1a40" stroke-width="9"/><path d="M326 22V68" stroke="#fff" stroke-width="5"/>`;
   if(b>0&&b<1)o+=BALL(x.toFixed(1),Math.max(12,y).toFixed(1),10);else if(b>=1&&fall<1)o+=BALL(303,(62+fall*50).toFixed(1),10);
@@ -286,12 +298,12 @@ function throwing(t){
   o+=`<g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M103 ${160+d}L${113+d*1.3} ${174+d/2}L106 197M101 ${160+d}L${100+d*1.3} ${175+d/2}L88 197" stroke="#fff" stroke-width="14"/><path d="M104 ${176+d}V${158+d}" stroke="#c8102e" stroke-width="27"/></g>
   <path d="M91 ${170+d}L92 ${126+d}C93 ${114+d} 101 ${111+d} 108 ${112+d}C120 ${114+d} 123 ${124+d} 121 ${138+d}L117 ${170+d}Z" fill="#c8102e"/><path d="M96 ${170+d}V${122+d}" stroke="#fff" stroke-width="3"/>
   <path d="M100 ${104+d}h11v11h-11z" fill="${SK2}"/><path d="M90 ${hy}C90 ${hy-18} 119 ${hy-20} 121 ${hy-3}L126 ${hy+4}L121 ${hy+6}C121 ${hy+17} 108 ${hy+19} 101 ${hy+14}C93 ${hy+11} 90 ${hy+6} 90 ${hy}Z" fill="${SK}"/><path d="M89 ${hy+4}C84 ${hy-20} 110 ${hy-26} 121 ${hy-9}C112 ${hy-10} 104 ${hy-8} 101 ${hy}Z" fill="#3a1705"/><circle cx="115" cy="${hy-2}" r="1.8" fill="#2a0f02"/>`;
-  o+=blob([limb(S,mid2(S,E),E,17,14),limb(E,mid2(E,Q),Q,14,12)],SK,3)+blob([limb(go(Q,v[3],-2),go(Q,v[3],14),T1,17,13),limb(go(Q,v[3],7),go(go(Q,v[3],14),n,7),go(go(Q,v[3],19),n,14),9,8)],GL,3)
+  o+=blob([limb(S,mid2(S,E),E,17,14),limb(E,mid2(E,Q),Q,14,12)],SK,3)+blob([limb(go(Q,v[3],-2),go(Q,v[3],14),T1,17,13),limb(go(Q,v[3],7),go(go(Q,v[3],14),n,7*sd),go(go(Q,v[3],19),n,14*sd),9,8)],GL,3)
     +`<path d="M${pt(p1)}L${pt(p2)}" stroke="#0b1a40" stroke-width="9" stroke-linecap="round"/><path d="M${pt(p1)}L${pt(p2)}" stroke="#fff" stroke-width="5" stroke-linecap="round"/>`;
-  if(t>4500&&t<6000){const z=((t-4500)%750)/750;o+=`<circle cx="${(p1[0]+p2[0])/2}" cy="${p1[1]}" r="${12+z*24}" fill="none" stroke="#ff5a6e" stroke-width="3" opacity="${1-z}"/><text x="176" y="60">sygnał: rzucaj!</text>`}
-  if(t>6500&&t<7500)o+=`<path d="M190 120V62M178 75l12-14 12 14" stroke="#ff5a6e" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
-  if(t>7000&&t<7900)o+=`<text x="206" y="130">druga ręka</text><text x="206" y="147">puszcza</text>`;
-  if(t>7900&&t<9700)o+=`<text x="172" y="120">trzymaj</text><rect x="172" y="128" width="90" height="8" rx="4" fill="#1d428a"/><rect x="172" y="128" width="${90*clamp((t-7800)/1500,0,1)}" height="8" rx="4" fill="#ff5a6e"/>`;
+  if(t>4300&&t<5400){const z=((t-4300)%550)/550;o+=`<circle cx="${(p1[0]+p2[0])/2}" cy="${p1[1]}" r="${12+z*24}" fill="none" stroke="#ff5a6e" stroke-width="3" opacity="${1-z}"/><text x="196" y="130">sygnał: start!</text>`}
+  if(t>5500&&t<6900)o+=`<path d="M190 120V62M178 75l12-14 12 14" stroke="#ff5a6e" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+  if(t>6550&&t<7300)o+=`<text x="206" y="130">druga ręka</text><text x="206" y="147">puszcza</text>`;
+  if(t>7300&&t<9300)o+=`<text x="172" y="120">trzymaj</text><rect x="172" y="128" width="90" height="8" rx="4" fill="#1d428a"/><rect x="172" y="128" width="${90*clamp((t-7300)/1500,0,1)}" height="8" rx="4" fill="#ff5a6e"/>`;
   return o}
 function draw(){const n=STEPS.reduce((a,q,i)=>ht>=q[1]?i:a,0);$('how').innerHTML=ht<6600?grip(ht):throwing(ht-3000);
   if(n!==step){step=n;$('cap').textContent=STEPS[n][2];[...$('tabs').children].forEach((b,i)=>b.setAttribute('aria-pressed',i===n))}}
@@ -367,7 +379,7 @@ function land(out,side,done){if(!fl?.wait)launch();const p=path(out,side),was=po
 // ---- Wynik ----
 function show(m,j,r){
   $('intro').hidden=$('first').hidden=true;$('res').hidden=false;$('total').textContent=j.tot;
-  const tip=j.strong?'Za mocno. Zwolnij, siła ma iść z nóg i rytmu.':j.c[j.worst]>=80?'Wzorowo. Zapamiętaj ten ruch i powtórz.':tips[j.worst];$('tip').textContent=tip;
+  const tip=m.stop>300&&j.worst==='smooth'?'Zatrzymałeś rękę przed wyrzutem. Załaduj i rzuć jednym ciągiem.':j.strong?'Za mocno. Zwolnij, siła ma iść z nóg i rytmu.':j.c[j.worst]>=80?'Wzorowo. Zapamiętaj ten ruch i powtórz.':tips[j.worst];$('tip').textContent=tip;
   $('bars').innerHTML=Object.keys(names).map(k=>k in j.c?`<div class="bar${j.c[k]<60?' low':''}"><span>${names[k]}</span><i><u style="width:${j.c[k]}%"></u></i><em>${j.c[k]}</em></div>`:'').join('');
   const mx=Math.max(...m.curve,...(r?.curve||[0]),1),mn=Math.min(...m.curve,...(r?.curve||[0]),0),ln=(c,col)=>`<polyline fill="none" stroke="${col}" stroke-width="3" vector-effect="non-scaling-stroke" points="${c.map((v,i)=>(2+i*96/39).toFixed(1)+','+(76-68*(v-mn)/(mx-mn)).toFixed(1)).join(' ')}"/>`;
   $('curve').setAttribute('viewBox','0 0 100 84');$('curve').setAttribute('preserveAspectRatio','none');$('curve').innerHTML=(r?ln(r.curve,'#ff5a6e'):'')+ln(m.curve,'#fff');
@@ -375,57 +387,47 @@ function show(m,j,r){
   $('raw').textContent=`Pomiary: nadgarstek ${f(m.peak)}°/s, obrót ${f(m.angle)}°, w górę ${f(m.vmax,1)} m/s, czas ${f(m.time/1000,2)} s, wykończenie ${f(m.hold/1000,2)} s, skręt ${f(m.off*100)}%, szarpanie ${f(m.jv,1)} / ${f(m.jr,1)}`+(ac?.outputLatency?`, opóźnienie dźwięku ${f(ac.outputLatency*1000)} ms`:'');
   $('panel').scrollTop=0;return tip}
 function finish(buf,demo){
-  const m=measure(buf);if(!m||(!demo&&m.vmax<.1)){notice('Nie widzę ruchu w górę. Spróbuj jeszcze raz.');return}
+  const m=measure(buf,demo?null:tRel);if(!m){notice('Za krótki ruch. Spróbuj jeszcze raz.');return}
   st='fly';const r=demo?null:ref(),j=judge(m,r,+$('level').value);
   land(j.out,m.side,()=>{
     const hit=j.out==='swish'||j.out==='roll';phase(hit?'hit':'miss',hit?'Trafiony!':'Pudło',(demo?'Pokaz. ':'')+calls[j.out]);buzz(hit?160:[50,60,50]);
     if(!demo){S.shots++;if(hit){S.made++;S.streak++;S.good=[...S.good,m].slice(-5)}else S.streak=0;if(S.streak>(store.best||0)){store.best=S.streak;save()}last=m;score()}
     setTimeout(()=>{$('pin').hidden=demo;show(m,j,r)},300);
-    const t1=performance.now();setTimeout(()=>{if(live)say((hit?'Trafiony. ':'Pudło. ')+(j.strong?'Lżej':j.c[j.worst]>=80?'':quick[j.worst]),()=>{const T=performance.now()-t1;setTimeout(nextBall,Math.max(150,1100-T))},2200);else setTimeout(()=>{st='wait';phase('')},1600)},120)})}
+    if(live){toWait();setTimeout(()=>say((hit?'Trafiony. ':'Pudło. ')+(j.strong?'Lżej':j.c[j.worst]>=80?'':m.stop>300&&j.worst==='smooth'?'Bez zatrzymania':quick[j.worst])),120)}
+    else setTimeout(()=>{st='wait';phase('')},1600)})}
 
 // ---- Czujniki ----
-let st='wait',buf=[],still=0,t0=0,max=0,tEnd=0,seen=0,noGyro=0;const IOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)?-1:1;
-const hint=()=>{live?phase('load','Załaduj',`Rzut ${S.shots+1}: odegnij nadgarstek i zatrzymaj rękę`):phase('')};
+let st='wait',buf=[],seen=0,noGyro=0;const IOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)?-1:1;
+const hint=()=>{live?phase('load','Uwaga',`Rzut ${S.shots+1}: telefon nisko, zaraz sygnał`):phase('')};
 function onMotion(e){const a=e.accelerationIncludingGravity,g=e.rotationRate;if(!a||a.x==null)return;if(!g||g.alpha==null){noGyro++;return}seen++;
   if(!live)return;push({t:e.timeStamp||performance.now(),ax:a.x*IOS,ay:a.y*IOS,az:a.z*IOS,gx:g.alpha*unit,gy:g.beta*unit,gz:g.gamma*unit})}
+// Pętla: wait (2,5 s albo opuszczenie ręki) -> SYGNAŁ -> armed (nagrywa wszystko: podniesienie, załadowanie, wyrzut) -> follow (wykończenie) -> wynik
+const WAIT=2500,WINDOW=7000;let tick=0,tMet=0,tRel=0,tArm=0,tWait=null,tPrev=0,turn=0,calm0=0,near=false,unit=1,top=0,trk=tracker(),g0=null,tg=0,sumG=0,wTop=0;
+function toWait(){st='wait';tWait=null;turn=0;calm0=0;buf=[]}
 function push(p){
-  if(st==='fly'){buf=[];return}
-  buf.push(p);while(buf.length&&p.t-buf[0].t>4000)buf.shift();
-  const w=mag(p.gx,p.gy,p.gz),a=mag(p.ax,p.ay,p.az),quiet=w<40&&Math.abs(a-9.81)<1.2,cos=p.az/a;
-  if(!quiet)still=0;else still||=p.t;
-  const held=still?p.t-still:0,dev=Math.abs(a-9.81);
-  if(live){top=Math.max(w,top*.93);$('mfill').style.transform=`scaleX(${clamp(top/800,0,1)})`;if(p.t-tMet>120){tMet=p.t;$('mnum').textContent=Math.round(top)+'°/s'}}
-  if(st==='wait'){
-    if(w>60)lazy=false;
-    if(!lazy&&held>280&&cos>.4){st='armed';tArm=p.t;rel=false;g0=[p.ax/a,p.ay/a,p.az/a];moved=false;snd.ready();buzz(60);buf=buf.filter(q=>p.t-q.t<450)}}
-  else{
-    const left=WINDOW-(p.t-tArm);
-    if(st==='armed'){
-      phase('go','Rzucaj!','Masz '+Math.max(1,Math.ceil(left/1000))+' s');
-      if(w>80||dev>2.5){st='move';tMove=tPrev=p.t;max=w;sum=0;tick=0}
-      else if(left<=0){if(moved)notice('Nie wykryłem rzutu. Rusz ręką szybciej.');else{st='wait';lazy=true;snd.idle();phase('load','Pauza','Rusz telefonem, żeby rzucać dalej')}}}
-    else if(st==='move'){
-      max=Math.max(max,w);moved=true;
-sum+=w*Math.min(.05,(p.t-tPrev)/1000);tPrev=p.t;
-      if(!rel){
-        // na żywo: ton, wibracje i piłka idą za ręką
-        follow(w);lift=Math.min(.3,sum/400);kick();
-        if(tick<3&&w>[90,250,450][tick]){buzz([15,25,35][tick]);tick++}
-        // szczyt strzału z nadgarstka = wypuszczenie
-        if(max>200&&w<max*.88&&sum>45&&cos<.6){rel=true;tRel=p.t;launch()}}
-      if(max>150&&w<max*.3){st='follow';tEnd=p.t;if(!rel&&(max>300||cos<.5)){rel=true;tRel=p.t;launch()}}
-      else if(rel&&p.t-tRel>760)done()
-      else if(held>500){
-        // grawitacja mówi o obrocie, a żyroskop nie: radiany zamiast stopni albo martwy żyroskop
-        const tilt=Math.acos(clamp((p.ax*g0[0]+p.ay*g0[1]+p.az*g0[2])/a,-1,1))/D;
-        if(tilt>30&&sum<tilt*.2){if(sum>.2){unit=1/D;for(const q of buf){q.gx*=unit;q.gy*=unit;q.gz*=unit}done()}else notice('Żyroskop nie działa. Sprawdź w Chrome zgodę na czujniki ruchu.')}
-        else if(max>150||cos<.3)done();else{st='armed';follow(0);lift=0;kick()}}
-      else if(p.t-tMove>3500){if(max>150)done();else notice('Nie wykryłem rzutu. Rusz ręką szybciej.')}}
-    else if(st==='follow'){if(w>max){max=w;st='move'}else if(p.t-tEnd>(max<300?750:560)||rel&&p.t-tRel>760)done()}}
+  const w=mag(p.gx,p.gy,p.gz),a=mag(p.ax,p.ay,p.az),dt=clamp((p.t-tPrev)/1000,0,.05);tPrev=p.t;
+  const q=trk(p);top=Math.max(w,top*.93);$('mfill').style.transform=`scaleX(${clamp(top/800,0,1)})`;if(p.t-tMet>120){tMet=p.t;$('mnum').textContent=Math.round(top)+'°/s'}
+  // grawitacja widzi obrót, a żyroskop nie: radiany zamiast stopni albo martwy żyroskop
+  sumG+=w*dt;wTop=Math.max(wTop,w);if(!g0||p.t-tg>600&&Math.abs(a-9.81)<.5){const n=[p.ax/a,p.ay/a,p.az/a];
+    if(g0){const d=Math.acos(clamp(n[0]*g0[0]+n[1]*g0[1]+n[2]*g0[2],-1,1))/D;if(unit===1&&wTop<40&&d>35&&sumG<d*.2){if(sumG>.2)unit=1/D;else if(st!=='fly')notice('Żyroskop nie działa. Sprawdź w Chrome zgodę na czujniki ruchu.')}}
+    g0=n;tg=p.t;sumG=0}
+  if(st==='fly')return;
+  if(w<60)calm0||=p.t;else calm0=0;
+  if(st==='wait'){tWait??=p.t;turn+=w*dt;const el=p.t-tWait;
+    if(el>WAIT&&w<200||el>1300&&turn>60&&calm0&&p.t-calm0>250){st='armed';tArm=p.t;near=false;tick=0;buf=[];trk=tracker();trk(p);snd.ready();buzz(80);phase('go','Rzucaj!','Podnieś i rzuć jednym ruchem')}
+    return}
+  if(st==='idle'){if(w>80)toWait();return}
+  buf.push(p);while(p.t-buf[0].t>4500)buf.shift();
+  if(st==='armed'){
+    // na żywo: ton, wibracje i piłka idą za ręką
+    follow(w>60?w:0);lift=clamp(lift+(q.v*.5-lift*1.2)*dt,0,.3);kick();
+    if(w<60)tick=0;else if(tick<3&&w>[120,300,500][tick]){buzz([15,25,35][tick]);tick++}
+    if(w>250&&q.vm>.5)near=true;
+    if(q.shot){st='follow';tRel=p.t;launch()}
+    else if(p.t-tArm>WINDOW&&w<120){if(near)notice('Złam nadgarstek mocniej, ekran ma skończyć w dół.');else{st='idle';follow(0);lift=0;kick();snd.idle();phase('load','Pauza','Rusz telefonem, żeby rzucać dalej')}}}
+  else if(st==='follow'&&p.t-tRel>640){follow(0);const b=buf;buf=[];finish(b)}
 }
-const WINDOW=6000;let rel=false,tick=0,tMet=0,tRel=0,tArm=0,tMove=0,tPrev=0,sum=0,g0=[0,0,1],moved=false,lazy=false,unit=1,top=0;
-function done(){follow(0);const b=buf;buf=[];finish(b)}
-function notice(t){st='fly';follow(0);lift=0;kick();if(fl?.wait){fl=null;snd.end();kick()}buf=[];phase('miss','Bez rzutu',t);say('Bez rzutu. '+t,nextBall)}
+function notice(t){st='fly';follow(0);lift=0;if(fl?.wait){fl=null;snd.end()}kick();buf=[];phase('miss','Bez rzutu',t);say('Bez rzutu. '+t);setTimeout(()=>{if(live)toWait()},1200)}
 let perm=null;try{window.claude?.use?.('permissions').then(p=>perm=p,()=>{})}catch{}
 function off(msg){live=false;$('meter').hidden=true;$('intro').hidden=false;$('nosens').textContent=msg;$('nosens').hidden=false;$('start').textContent='Spróbuj ponownie';phase('');$('first').hidden=true;$('nosens').scrollIntoView({block:'center'})}
 $('start').onclick=async()=>{
@@ -435,16 +437,16 @@ $('start').onclick=async()=>{
   seen=noGyro=0;removeEventListener('devicemotion',onMotion);addEventListener('devicemotion',onMotion);phase('load','Chwila','Sprawdzam czujniki');
   await new Promise(r=>setTimeout(r,1200));
   if(!seen)return off(noGyro?'Ten telefon nie podaje danych z żyroskopu, a bez niego nie ocenię nadgarstka.':inApp);
-  live=true;st='wait';buf=[];score();hint();snd.next();$('intro').hidden=true;$('first').hidden=!$('res').hidden;$('set').open=false;$('meter').hidden=false;
+  live=true;toWait();score();hint();$('intro').hidden=true;$('first').hidden=!$('res').hidden;$('set').open=false;$('meter').hidden=false;
   try{await navigator.wakeLock?.request('screen')}catch{}
   try{await document.documentElement.requestFullscreen?.();await screen.orientation?.lock?.('portrait')}catch{}
 };
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live){st='wait';buf=[];audio();try{navigator.wakeLock?.request('screen').catch(()=>{})}catch{}}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live){toWait();audio();try{navigator.wakeLock?.request('screen').catch(()=>{})}catch{}}});
 const demo=g=>{if(st==='fly')return;audio();finish(fake(g),true)};
 // podgląd w aplikacji (ramka albo wbudowana przeglądarka): od razu pokaż, gdzie grać
 {const ua=navigator.userAgent,web=/; wv\)|FBAN|FBAV|Instagram|Messenger/.test(ua);let frame=true;try{frame=window.self!==window.top}catch{}
   if(web||frame){const url=location.hostname.endsWith('github.io')?location.href.split('#')[0]:'https://radoslawicz-lang.github.io/Rzut/';$('open').href=web&&!frame&&/Android/.test(ua)?'intent://'+url.slice(8)+'#Intent;scheme=https;package=com.android.chrome;end':url;$('adr').textContent=url;$('inapp').hidden=false;$('br').hidden=true;$('intro').classList.add('emb');$('start').textContent='Spróbuj mimo to';$('start').before($('intro').children[1]);$('intro').children[0].after($('inapp'))}}
-$('hear').onclick=()=>{if(st==='fly'||live)return;audio();st='fly';[['Kozłowanie: następna piłka',snd.next],['Dwa tony: rzucaj',snd.ready],['Świst i ton: piłka leci',()=>{snd.release();snd.flight()}],['Siatka: czysty rzut',()=>{snd.net();net=1;kick()}],['Obręcz',()=>{snd.rim();shake=1;kick()}],['Tablica',snd.glass],['',()=>st='wait']].forEach(([t,f],i)=>setTimeout(()=>{t?phase('load',...t.split(': ')):phase('');f()},i*1700))};
+$('hear').onclick=()=>{if(st==='fly'||live)return;audio();st='fly';[['Dwa tony: rzucaj',snd.ready],['Świst i ton: piłka leci',()=>{snd.release();snd.flight()}],['Siatka: czysty rzut',()=>{snd.net();net=1;kick()}],['Obręcz',()=>{snd.rim();shake=1;kick()}],['Tablica',snd.glass],['',()=>st='wait']].forEach(([t,f],i)=>setTimeout(()=>{t?phase('load',...t.split(': ')):phase('');f()},i*1700))};
 $('help').onclick=()=>{live=false;$('meter').hidden=true;phase('');st='wait';$('start').textContent='Zaczynam rzucać';$('intro').hidden=false;$('res').hidden=$('first').hidden=true;$('panel').scrollTop=0;goto(0)};
 $('dg').onclick=()=>demo(true);$('db').onclick=()=>demo(false);
 $('pin').onclick=()=>{if(!last)return;store.pin=last;save();$('pin').textContent='Wzorzec zapisany';setTimeout(()=>$('pin').textContent='Ten rzut to mój wzorzec',1500)};
